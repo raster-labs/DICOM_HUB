@@ -629,8 +629,9 @@ export class AppComponent implements OnInit, OnDestroy {
       const params = new URLSearchParams({
         siteId: sid,
         userId: u.id || '',
-        username: u.username || 'super.admin',
-        userRole: u.userRole || 'SUPER_USER'
+        username: u.username || 'admin',
+        userRole: u.userRole || 'SUPER_USER',
+        authToken: this.authToken() || ''
       });
       const es = new EventSource(`${this.apiBase}/live/stream?${params.toString()}`);
       this.eventSource = es;
@@ -2360,6 +2361,11 @@ export class AppComponent implements OnInit, OnDestroy {
 
   switchActiveUser(user: HubUser): void {
     this.currentUser.set(user);
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      try {
+        window.sessionStorage.setItem('dicomhub_auth_user', JSON.stringify(user));
+      } catch {}
+    }
     this.activeModal.set(null);
     this.refreshAll();
     this.connectLiveSseStream();
@@ -2705,6 +2711,42 @@ export class AppComponent implements OnInit, OnDestroy {
         error: (err) => {
           this.sendingDicomToRis.set(false);
           this.handleApiError('Receive AI DICOM & Send to RIS Failed', err);
+        }
+      });
+  }
+
+  onUploadVendorDicomFileForStudy(studyId: string, event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    const sid = this.selectedSiteId();
+    const formData = new FormData();
+    formData.append('dicomFile', file, file.name);
+    this.sendingDicomToRis.set(true);
+    this.http
+      .post<AiResultRecord>(
+        `${this.apiBase}/studies/${studyId}/receive-vendor-dicom?siteId=${sid}`,
+        formData,
+        this.authHeaders()
+      )
+      .subscribe({
+        next: (res) => {
+          this.sendingDicomToRis.set(false);
+          if (input) input.value = '';
+          this.pushToast(
+            'success',
+            'Uploaded AI Vendor DICOM (.dcm) Re-identified & Delivered to RIS',
+            `Uploaded: ${file.name} → Re-identified: ${res.dicomFileName || 'AI-VENDOR-DICOM.dcm'} (${this.formatBytes(res.dicomFileSizeBytes || 0)}) · RIS: ${res.risDicomUploadStatus || 'DICOM_UPLOADED_HTTP_200'} · AE: ${res.dicomAeReturnStatus || 'SENT_TO_AE'}`
+          );
+          if (this.activeModal() === 'study-inspector' && this.selectedStudyDetail()?.study?.id === studyId) {
+            this.inspectStudyDetails(studyId, this.studyInspectorTab());
+          }
+          this.refreshAll();
+        },
+        error: (err) => {
+          this.sendingDicomToRis.set(false);
+          if (input) input.value = '';
+          this.handleApiError('Upload AI DICOM (.dcm) File Failed', err);
         }
       });
   }

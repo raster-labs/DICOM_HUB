@@ -127,15 +127,23 @@ public class DicomNetworkScpService {
                 }
                 String patId = dataset.getString(Tag.PatientID, "");
                 String identityRemoved = dataset.getString(Tag.PatientIdentityRemoved, "");
+                boolean isSelfLoopCallingAe = callingAe != null && callingAe.equalsIgnoreCase(getActiveAeTitle());
+                UUID resolvedSiteId = resolveSiteIdForCallingAe(callingAe);
+                if (!isSelfLoopCallingAe) {
+                    var aiResultOpt = orchestratorService.tryReceiveVendorDicomViaCStoreScp(
+                            resolvedSiteId, callingAe, fmi, dataset);
+                    if (aiResultOpt.isPresent()) {
+                        log.info("Received AI Vendor DICOM result via C-STORE SCP from Calling AE '{}' -> Re-identified resultId={}",
+                                callingAe, aiResultOpt.get().getId());
+                        return;
+                    }
+                }
                 if (patId.startsWith("PSEUDO-PAT-")
-                        || ("YES".equalsIgnoreCase(identityRemoved)
-                                && callingAe != null
-                                && callingAe.equalsIgnoreCase(getActiveAeTitle()))) {
+                        || ("YES".equalsIgnoreCase(identityRemoved) && isSelfLoopCallingAe)) {
                     log.warn("Ignored self-looped de-identified working-copy C-STORE from Calling AE '{}' (PatientID={})",
                             callingAe, patId);
                     return;
                 }
-                UUID resolvedSiteId = resolveSiteIdForCallingAe(callingAe);
                 InstanceRecord stored = orchestratorService.ingestDicomInstance(
                         resolvedSiteId, callingAe, calledAe, fmi, dataset);
                 scheduleDebouncedNetworkStudyCompletion(resolvedSiteId, stored.getStudyId());

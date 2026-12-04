@@ -37,6 +37,10 @@ else
   echo "[1/4] Using existing .env configuration."
 fi
 
+set -a
+# shellcheck disable=SC1091
+source .env
+set +a
 export APP_VERSION
 
 # 2. Pull or Build Docker Images

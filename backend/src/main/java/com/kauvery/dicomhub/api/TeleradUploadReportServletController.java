@@ -89,6 +89,14 @@ public class TeleradUploadReportServletController {
         String pdfFileName = "report.pdf";
         byte[] dicomBytes = null;
         String dicomFileName = "ai-result.dcm";
+        boolean hasDicomPart = false;
+        var siteEndpoint = risUploadService.getOrCreateSiteEndpoint(resolvedSiteId);
+        String configuredDicomPart = (siteEndpoint.getDicomPartName() != null && !siteEndpoint.getDicomPartName().isBlank())
+                ? siteEndpoint.getDicomPartName().trim()
+                : "dicomFile";
+        String configuredPdfPart = (siteEndpoint.getFilePartName() != null && !siteEndpoint.getFilePartName().isBlank())
+                ? siteEndpoint.getFilePartName().trim()
+                : "pdfFile";
 
         if (servletRequest instanceof MultipartHttpServletRequest multipartReq) {
             // Check file parts first
@@ -100,13 +108,16 @@ public class TeleradUploadReportServletController {
                 String origName = mf.getOriginalFilename() != null ? mf.getOriginalFilename() : "";
                 if ("dicomFile".equalsIgnoreCase(partName)
                         || "dcmFile".equalsIgnoreCase(partName)
+                        || configuredDicomPart.equalsIgnoreCase(partName)
                         || contentType.contains("dicom")
                         || origName.toLowerCase().endsWith(".dcm")) {
+                    hasDicomPart = true;
                     dicomBytes = mf.getBytes();
                     if (!origName.isBlank()) {
                         dicomFileName = origName;
                     }
                 } else if ("pdfFile".equalsIgnoreCase(partName)
+                        || configuredPdfPart.equalsIgnoreCase(partName)
                         || contentType.contains("pdf")
                         || origName.toLowerCase().endsWith(".pdf")) {
                     pdfBytes = mf.getBytes();
@@ -160,7 +171,7 @@ public class TeleradUploadReportServletController {
         }
 
         UploadReportServletResult result;
-        if (dicomBytes != null && dicomBytes.length > 0) {
+        if (hasDicomPart || (dicomBytes != null && dicomBytes.length > 0)) {
             result = risUploadService.handleMockUploadReportServletWithDicom(
                     resolvedSiteId,
                     null,

@@ -52,6 +52,7 @@ services:
       - dicom_original_repo:/var/dicomhub/storage/original-repo
       - dicom_working_copies:/var/dicomhub/storage/working-copies
       - dicom_ai_results:/var/dicomhub/storage/ai-results
+      - dicom_ris_reports:/var/dicomhub/storage/ris-telerad-reports
 
   web-frontend:
     image: ${FRONTEND_IMAGE:-ghcr.io/raster-labs/dicomhub-frontend}:${APP_VERSION:-latest}
@@ -79,3 +80,4 @@ volumes:
   dicom_original_repo:
   dicom_working_copies:
   dicom_ai_results:
+  dicom_ris_reports:

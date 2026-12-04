@@ -496,6 +496,32 @@ public class DicomXrayToPngConverter {
     }
 
     /**
+     * Strictly parses and validates an external AI vendor DICOM (.dcm) byte payload.
+     * Returns the parsed Attributes dataset if valid and non-empty, or null if corrupted/invalid.
+     */
+    public Attributes parseAndValidateVendorDicomDataset(byte[] dicomBytes) {
+        if (dicomBytes == null || dicomBytes.length < 32) {
+            return null;
+        }
+        try (DicomInputStream dis = new DicomInputStream(new ByteArrayInputStream(dicomBytes))) {
+            Attributes ds = dis.readDataset();
+            if (ds == null || ds.isEmpty()) {
+                return null;
+            }
+            boolean hasCoreDicomTag = ds.containsValue(Tag.SOPClassUID)
+                    || ds.containsValue(Tag.SOPInstanceUID)
+                    || ds.containsValue(Tag.StudyInstanceUID)
+                    || ds.containsValue(Tag.Modality)
+                    || ds.containsValue(Tag.PixelData)
+                    || ds.containsValue(Tag.ContentSequence)
+                    || ds.containsValue(Tag.EncapsulatedDocument);
+            return hasCoreDicomTag ? ds : null;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /**
      * Receives a DICOM (.dcm) file returned by an AI vendor (either raw binary .dcm bytes or Base64-encoded .dcm),
      * re-identifies all patient & study tags on-premise (PatientID, PatientName, AccessionNumber, StudyInstanceUID),
      * stamps the mandatory clinical draft label in SeriesDescription, saves the re-identified .dcm file for RIS/PACS
@@ -517,9 +543,13 @@ public class DicomXrayToPngConverter {
 
         Files.createDirectories(outputDirectory);
         Attributes ds = null;
+        String inputTransferSyntax = UID.ExplicitVRLittleEndian;
         if (vendorDicomBytes != null && vendorDicomBytes.length > 0) {
             try (DicomInputStream dis = new DicomInputStream(new ByteArrayInputStream(vendorDicomBytes))) {
                 ds = dis.readDataset();
+                if (dis.getTransferSyntax() != null && !dis.getTransferSyntax().isBlank()) {
+                    inputTransferSyntax = dis.getTransferSyntax();
+                }
             } catch (Exception ignored) {
                 ds = null;
             }
@@ -576,15 +606,29 @@ public class DicomXrayToPngConverter {
         }
         ds.setString(Tag.BurnedInAnnotation, VR.CS, "YES");
 
-        int rows = Math.max(64, ds.getInt(Tag.Rows, 512));
-        int cols = Math.max(64, ds.getInt(Tag.Columns, 512));
+        int existingRows = ds.getInt(Tag.Rows, 0);
+        int existingCols = ds.getInt(Tag.Columns, 0);
+        int rows = existingRows > 0 ? existingRows : 512;
+        int cols = existingCols > 0 ? existingCols : 512;
         int bitsAllocated = ds.getInt(Tag.BitsAllocated, 8);
+        int samplesPerPixel = Math.max(1, ds.getInt(Tag.SamplesPerPixel, 1));
         byte[] rawPixels = ds.getSafeBytes(Tag.PixelData);
+        boolean hasCompressedFragments = ds.getValue(Tag.PixelData) instanceof org.dcm4che3.data.Fragments;
+        String sopClassUid = ds.getString(Tag.SOPClassUID, UID.SecondaryCaptureImageStorage);
+        String modalityVal = ds.getString(Tag.Modality, "DX");
+        boolean isNonImageSop = "SR".equalsIgnoreCase(modalityVal)
+                || "PR".equalsIgnoreCase(modalityVal)
+                || "DOC".equalsIgnoreCase(modalityVal)
+                || UID.ComprehensiveSRStorage.equals(sopClassUid)
+                || UID.EnhancedSRStorage.equals(sopClassUid)
+                || UID.BasicTextSRStorage.equals(sopClassUid)
+                || UID.EncapsulatedPDFStorage.equals(sopClassUid)
+                || UID.GrayscaleSoftcopyPresentationStateStorage.equals(sopClassUid);
 
         BufferedImage previewImg;
         if (rawPixels == null || rawPixels.length < rows * cols) {
             previewImg = renderDiagnosticPhantomXray(
-                    cols, rows,
+                    Math.max(64, cols), Math.max(64, rows),
                     study.getModality() != null ? study.getModality() : "DX",
                     study.getBodyPartExamined() != null ? study.getBodyPartExamined() : "CHEST");
             int w = previewImg.getWidth();
@@ -602,27 +646,49 @@ public class DicomXrayToPngConverter {
             } finally {
                 g.dispose();
             }
-            byte[] dicomPixels = new byte[w * h];
-            for (int y = 0; y < h; y++) {
-                for (int x = 0; x < w; x++) {
-                    int rgb = previewImg.getRGB(x, y);
-                    int r = (rgb >> 16) & 0xFF;
-                    int gr = (rgb >> 8) & 0xFF;
-                    int b = rgb & 0xFF;
-                    dicomPixels[y * w + x] = (byte) ((r * 77 + gr * 150 + b * 29) >> 8);
+            if (!hasCompressedFragments && !isNonImageSop) {
+                byte[] dicomPixels = new byte[w * h];
+                for (int y = 0; y < h; y++) {
+                    for (int x = 0; x < w; x++) {
+                        int rgb = previewImg.getRGB(x, y);
+                        int r = (rgb >> 16) & 0xFF;
+                        int gr = (rgb >> 8) & 0xFF;
+                        int b = rgb & 0xFF;
+                        dicomPixels[y * w + x] = (byte) ((r * 77 + gr * 150 + b * 29) >> 8);
+                    }
                 }
+                rows = h;
+                cols = w;
+                ds.setInt(Tag.SamplesPerPixel, VR.US, 1);
+                ds.setString(Tag.PhotometricInterpretation, VR.CS, "MONOCHROME2");
+                ds.setInt(Tag.Rows, VR.US, rows);
+                ds.setInt(Tag.Columns, VR.US, cols);
+                ds.setInt(Tag.BitsAllocated, VR.US, 8);
+                ds.setInt(Tag.BitsStored, VR.US, 8);
+                ds.setInt(Tag.HighBit, VR.US, 7);
+                ds.setInt(Tag.PixelRepresentation, VR.US, 0);
+                ds.setBytes(Tag.PixelData, VR.OB, dicomPixels);
             }
-            rows = h;
-            cols = w;
-            ds.setInt(Tag.SamplesPerPixel, VR.US, 1);
-            ds.setString(Tag.PhotometricInterpretation, VR.CS, "MONOCHROME2");
-            ds.setInt(Tag.Rows, VR.US, rows);
-            ds.setInt(Tag.Columns, VR.US, cols);
-            ds.setInt(Tag.BitsAllocated, VR.US, 8);
-            ds.setInt(Tag.BitsStored, VR.US, 8);
-            ds.setInt(Tag.HighBit, VR.US, 7);
-            ds.setInt(Tag.PixelRepresentation, VR.US, 0);
-            ds.setBytes(Tag.PixelData, VR.OB, dicomPixels);
+        } else if (samplesPerPixel == 3 && rawPixels.length >= rows * cols * 3) {
+            previewImg = new BufferedImage(cols, rows, BufferedImage.TYPE_INT_RGB);
+            int planarConfig = ds.getInt(Tag.PlanarConfiguration, 0);
+            int totalPix = rows * cols;
+            for (int i = 0; i < totalPix; i++) {
+                int r;
+                int gr;
+                int b;
+                if (planarConfig == 1) {
+                    r = rawPixels[i] & 0xFF;
+                    gr = rawPixels[totalPix + i] & 0xFF;
+                    b = rawPixels[2 * totalPix + i] & 0xFF;
+                } else {
+                    r = rawPixels[i * 3] & 0xFF;
+                    gr = rawPixels[i * 3 + 1] & 0xFF;
+                    b = rawPixels[i * 3 + 2] & 0xFF;
+                }
+                int rgb = (r << 16) | (gr << 8) | b;
+                previewImg.setRGB(i % cols, i / cols, rgb);
+            }
         } else {
             String photometric = ds.getString(Tag.PhotometricInterpretation, "MONOCHROME2");
             boolean invert = "MONOCHROME1".equalsIgnoreCase(photometric.trim());
@@ -638,7 +704,8 @@ public class DicomXrayToPngConverter {
         }
 
         Path dicomPath = outputDirectory.resolve(sopUid + "-AI-VENDOR-DICOM.dcm");
-        Attributes fmi = ds.createFileMetaInformation(UID.ExplicitVRLittleEndian);
+        String outputTsuid = hasCompressedFragments ? inputTransferSyntax : UID.ExplicitVRLittleEndian;
+        Attributes fmi = ds.createFileMetaInformation(outputTsuid);
         try (DicomOutputStream dos = new DicomOutputStream(dicomPath.toFile())) {
             dos.writeDataset(fmi, ds);
         }

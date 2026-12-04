@@ -2126,20 +2126,77 @@ public class CommandCentreController {
             dicomBytes = dicomFile.getBytes();
         } else if (file != null && !file.isEmpty()) {
             dicomBytes = file.getBytes();
+        } else if ((dicomFile != null && dicomFile.isEmpty()) || (file != null && file.isEmpty())) {
+            throw new IllegalArgumentException("Uploaded AI vendor DICOM (.dcm) file is empty");
         }
 
         UUID resolvedJobId = jobId;
         if (resolvedJobId == null && vendorJobId != null && !vendorJobId.isBlank()) {
             resolvedJobId = jobRepository.findBySiteIdAndVendorJobId(sid, vendorJobId.trim())
                     .map(VendorDeliveryJob::getId)
-                    .orElse(null);
+                    .orElseThrow(() -> new IllegalArgumentException("Unknown vendorJobId: " + vendorJobId));
         }
 
-        if (resolvedJobId != null && pseudoStudyUid != null && !pseudoStudyUid.isBlank()) {
+        String effectivePseudoStudyUid = (pseudoStudyUid != null && !pseudoStudyUid.isBlank())
+                ? pseudoStudyUid.trim()
+                : null;
+        String embeddedStudyUid = null;
+        String embeddedPatientId = null;
+
+        if (dicomBytes != null && dicomBytes.length > 0) {
+            Attributes vendorDs = xrayToPngConverter.parseAndValidateVendorDicomDataset(dicomBytes);
+            if (vendorDs == null) {
+                if (resolvedJobId != null && effectivePseudoStudyUid != null) {
+                    return orchestratorService.receiveAndReturnAiResult(
+                            sid,
+                            resolvedJobId,
+                            effectivePseudoStudyUid,
+                            "DICOM_FILE_VIA_RIS_API",
+                            modelName != null && !modelName.isBlank() ? modelName : vendorCode + "-DICOM-AI",
+                            modelVersion != null && !modelVersion.isBlank() ? modelVersion : "2026.03-dcm",
+                            findingsJson != null && !findingsJson.isBlank() ? findingsJson : "{\"findings\":[]}",
+                            null,
+                            dicomBytes);
+                }
+                auditService.record(
+                        sid, vendorCode, "RESULT_RECEIVER", "RESULT_RETURN",
+                        "CORRUPTED_VENDOR_DICOM_REJECTED", "VendorWebhook", vendorCode,
+                        "BLOCKED", "{\"reason\":\"Invalid or corrupted AI vendor DICOM (.dcm) dataset\"}");
+                throw new IllegalArgumentException("Invalid or corrupted AI vendor DICOM (.dcm) dataset rejected");
+            }
+            embeddedStudyUid = vendorDs.getString(Tag.StudyInstanceUID);
+            embeddedPatientId = vendorDs.getString(Tag.PatientID);
+            if (embeddedStudyUid != null && !embeddedStudyUid.isBlank()) {
+                String trimmedEmbedded = embeddedStudyUid.trim();
+                if (effectivePseudoStudyUid == null) {
+                    effectivePseudoStudyUid = trimmedEmbedded;
+                } else if (!effectivePseudoStudyUid.equals(trimmedEmbedded)) {
+                    boolean matchesOriginalOfPseudo = pseudonymMappingRepository
+                            .findBySiteIdAndPseudoStudyUid(sid, effectivePseudoStudyUid)
+                            .map(pm -> trimmedEmbedded.equals(pm.getOriginalStudyUid()))
+                            .orElse(false);
+                    if (!matchesOriginalOfPseudo) {
+                        if (resolvedJobId != null) {
+                            orchestratorService.quarantineJob(
+                                    sid,
+                                    resolvedJobId,
+                                    "Quarantined: Request pseudoStudyUid (" + effectivePseudoStudyUid
+                                            + ") conflicts with StudyInstanceUID inside DICOM file (" + trimmedEmbedded + ")",
+                                    "RESULT_RECEIVER");
+                        }
+                        throw new IllegalStateException(
+                                "Quarantined: Request pseudoStudyUid (" + effectivePseudoStudyUid
+                                        + ") conflicts with StudyInstanceUID inside DICOM file (" + trimmedEmbedded + ")");
+                    }
+                }
+            }
+        }
+
+        if (resolvedJobId != null && effectivePseudoStudyUid != null && !effectivePseudoStudyUid.isBlank()) {
             return orchestratorService.receiveAndReturnAiResult(
                     sid,
                     resolvedJobId,
-                    pseudoStudyUid.trim(),
+                    effectivePseudoStudyUid,
                     "DICOM_FILE_VIA_RIS_API",
                     modelName != null && !modelName.isBlank() ? modelName : vendorCode + "-DICOM-AI",
                     modelVersion != null && !modelVersion.isBlank() ? modelVersion : "2026.03-dcm",
@@ -2150,18 +2207,45 @@ public class CommandCentreController {
 
         UUID targetStudyId = studyId;
         if (targetStudyId == null && resolvedJobId != null) {
-            targetStudyId = jobRepository.findById(resolvedJobId).map(VendorDeliveryJob::getStudyId).orElse(null);
-        }
-        if (targetStudyId == null && pseudoStudyUid != null && !pseudoStudyUid.isBlank()) {
-            targetStudyId = pseudonymMappingRepository.findBySiteIdAndPseudoStudyUid(sid, pseudoStudyUid.trim())
-                    .map(PseudonymMapping::getStudyId)
+            targetStudyId = jobRepository.findById(resolvedJobId)
+                    .filter(j -> sid.equals(j.getSiteId()))
+                    .map(VendorDeliveryJob::getStudyId)
                     .orElse(null);
         }
+        if (targetStudyId == null && effectivePseudoStudyUid != null && !effectivePseudoStudyUid.isBlank()) {
+            final String lookupUid = effectivePseudoStudyUid;
+            targetStudyId = pseudonymMappingRepository.findBySiteIdAndPseudoStudyUid(sid, lookupUid)
+                    .map(PseudonymMapping::getStudyId)
+                    .or(() -> studyRecordRepository.findBySiteIdAndStudyInstanceUid(sid, lookupUid)
+                            .map(StudyRecord::getId))
+                    .orElse(null);
+            if (targetStudyId == null) {
+                auditService.record(
+                        sid, vendorCode, "RESULT_RECEIVER", "RESULT_RETURN",
+                        "PSEUDONYM_MISMATCH_QUARANTINED", "VendorWebhook", lookupUid,
+                        "BLOCKED", "{\"pseudoStudyUid\":\"" + lookupUid + "\"}");
+                throw new IllegalStateException(
+                        "Quarantined: Returned pseudoStudyUid '" + lookupUid
+                                + "' does not match any on-premise pseudonym mapping or study for site");
+            }
+        }
+        if (targetStudyId == null && embeddedPatientId != null && !embeddedPatientId.isBlank()) {
+            String trimmedPatId = embeddedPatientId.trim();
+            List<PseudonymMapping> byPat = pseudonymMappingRepository.findAll().stream()
+                    .filter(pm -> sid.equals(pm.getSiteId()) && trimmedPatId.equalsIgnoreCase(pm.getPseudoPatientId()))
+                    .toList();
+            Set<UUID> distinctStudies = byPat.stream().map(PseudonymMapping::getStudyId).collect(Collectors.toSet());
+            if (distinctStudies.size() == 1) {
+                targetStudyId = distinctStudies.iterator().next();
+            }
+        }
         if (targetStudyId == null) {
-            targetStudyId = studyRecordRepository.findBySiteIdOrderByCreatedAtDesc(sid).stream()
-                    .findFirst()
-                    .map(StudyRecord::getId)
-                    .orElseThrow(() -> new IllegalArgumentException("No study found for site to associate AI Vendor DICOM file"));
+            auditService.record(
+                    sid, vendorCode, "RESULT_RECEIVER", "RESULT_RETURN",
+                    "UNMATCHED_VENDOR_DICOM_QUARANTINED", "VendorWebhook", vendorCode,
+                    "BLOCKED", "{\"reason\":\"Ambiguous or missing study identifier in AI vendor DICOM webhook\"}");
+            throw new IllegalStateException(
+                    "Quarantined: AI vendor DICOM result cannot be unambiguously matched to a study for site");
         }
 
         return orchestratorService.receiveAndDispatchVendorDicomForStudy(
@@ -5534,14 +5618,27 @@ public class CommandCentreController {
         risUploadedReportRepository.findBySiteIdOrderByUploadedAtDesc(sid).forEach(rep -> {
             if (!newDefaultType.equals(rep.getReportType())) {
                 rep.setReportType(newDefaultType);
-                String rebuiltReportData = RisTeleradUploadReportService.buildUploadReportJsonPayload(
-                        newDefaultType,
-                        rep.getStudyIuid(),
-                        rep.getDraftedTime(),
-                        rep.getDraftedBy(),
-                        rep.getReviewedTime(),
-                        rep.getReviewedBy(),
-                        rep.getGeneratedBy());
+                boolean hasDicomMeta = (rep.getDicomFileName() != null && !rep.getDicomFileName().isBlank())
+                        || (rep.getFileFormat() != null && !"PDF".equalsIgnoreCase(rep.getFileFormat()));
+                String rebuiltReportData = hasDicomMeta
+                        ? RisTeleradUploadReportService.buildUploadReportWithDicomJsonPayload(
+                                newDefaultType,
+                                rep.getStudyIuid(),
+                                rep.getDraftedTime(),
+                                rep.getDraftedBy(),
+                                rep.getReviewedTime(),
+                                rep.getReviewedBy(),
+                                rep.getGeneratedBy(),
+                                rep.getFileFormat(),
+                                rep.getDicomFileName())
+                        : RisTeleradUploadReportService.buildUploadReportJsonPayload(
+                                newDefaultType,
+                                rep.getStudyIuid(),
+                                rep.getDraftedTime(),
+                                rep.getDraftedBy(),
+                                rep.getReviewedTime(),
+                                rep.getReviewedBy(),
+                                rep.getGeneratedBy());
                 rep.setReportData(rebuiltReportData);
                 risUploadedReportRepository.save(rep);
             }
@@ -5708,8 +5805,17 @@ public class CommandCentreController {
         java.nio.file.Path pdfPath = report.getPdfFilePath() != null && !report.getPdfFilePath().isBlank()
                 ? java.nio.file.Path.of(report.getPdfFilePath())
                 : null;
+        boolean isActualPdfFile = pdfPath != null
+                && java.nio.file.Files.exists(pdfPath)
+                && !pdfPath.toString().toLowerCase(Locale.ROOT).endsWith(".dcm")
+                && !"DICOM".equalsIgnoreCase(report.getFileFormat());
         byte[] bytes;
-        if (pdfPath != null && java.nio.file.Files.exists(pdfPath)) {
+        String effectivePdfFileName = (report.getPdfFileName() != null
+                && !report.getPdfFileName().isBlank()
+                && !report.getPdfFileName().toLowerCase(Locale.ROOT).endsWith(".dcm"))
+                ? report.getPdfFileName()
+                : "AI-CLINICAL-REPORT.pdf";
+        if (isActualPdfFile) {
             bytes = java.nio.file.Files.readAllBytes(pdfPath);
         } else {
             Optional<StudyRecord> studyOpt = report.getStudyId() != null
@@ -5718,12 +5824,15 @@ public class CommandCentreController {
             if (studyOpt.isPresent()) {
                 GeneratedPdfReport regenerated = ensureStudyPdfReportExistsOnDisk(sid, studyOpt.get());
                 bytes = regenerated.pdfBytes();
+                if (regenerated.pdfFileName() != null && !regenerated.pdfFileName().isBlank()) {
+                    effectivePdfFileName = regenerated.pdfFileName();
+                }
             } else {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "PDF file not found on disk: " + report.getPdfFilePath());
             }
         }
         return org.springframework.http.ResponseEntity.ok()
-                .header("Content-Disposition", "inline; filename=\"" + report.getPdfFileName() + "\"")
+                .header("Content-Disposition", "inline; filename=\"" + effectivePdfFileName + "\"")
                 .contentType(MediaType.APPLICATION_PDF)
                 .body(bytes);
     }

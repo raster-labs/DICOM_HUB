@@ -1244,7 +1244,7 @@ public class RisTeleradUploadReportService {
         boolean hasPdf = pdfBytes != null && pdfBytes.length > 0;
         boolean hasDicom = dicomBytes != null && dicomBytes.length > 0;
         if (isBlank(reportType) || isBlank(studyIuid) || isBlank(reviewedTime) || isBlank(reviewedBy)
-                || (!hasPdf && !hasDicom)) {
+                || (pdfBytes == null && dicomBytes == null)) {
             return failureResponse(400, "Missing mandatory field");
         }
         if (!ALLOWED_REPORT_TYPES.contains(reportType.trim())) {
@@ -1274,6 +1274,9 @@ public class RisTeleradUploadReportService {
             draftedBy = reviewedBy.trim();
         }
 
+        if ( !hasPdf && !hasDicom) {
+            return failureResponse(400, "Empty or invalid DICOM (.dcm) file");
+        }
         if (hasPdf) {
             if (!startsWithPdfHeader(pdfBytes)) {
                 return failureResponse(400, "Empty or non-PDF file");
@@ -1625,19 +1628,13 @@ public class RisTeleradUploadReportService {
         if (bytes == null || bytes.length < 32) {
             return false;
         }
-        // Standard DICOM Part 10 preamble (128 bytes) + "DICM"
-        if (bytes.length >= 132
-                && bytes[128] == 'D'
-                && bytes[129] == 'I'
-                && bytes[130] == 'C'
-                && bytes[131] == 'M') {
-            return true;
-        }
         try (DicomInputStream dis = new DicomInputStream(new ByteArrayInputStream(bytes))) {
             Attributes ds = dis.readDataset();
-            return ds != null && (ds.containsValue(Tag.SOPInstanceUID)
+            return ds != null && !ds.isEmpty() && (ds.containsValue(Tag.SOPInstanceUID)
                     || ds.containsValue(Tag.StudyInstanceUID)
-                    || ds.containsValue(Tag.Modality));
+                    || ds.containsValue(Tag.Modality)
+                    || ds.containsValue(Tag.SOPClassUID)
+                    || ds.containsValue(Tag.PixelData));
         } catch (Exception e) {
             return false;
         }

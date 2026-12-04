@@ -5029,6 +5029,15 @@
                 class="rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 px-3 py-1.5 text-xs font-bold text-white whitespace-nowrap">
                 {{ sendingDicomToRis() ? '⏳ Sending AI .dcm to RIS...' : '📨 Receive AI .dcm & Send to RIS' }}
               </button>
+              <label
+                class="cursor-pointer rounded-xl bg-cyan-600 hover:bg-cyan-500 px-3 py-1.5 text-xs font-bold text-white whitespace-nowrap inline-flex items-center gap-1">
+                <span>📂 Upload .dcm File to RIS</span>
+                <input
+                  type="file"
+                  accept=".dcm,application/dicom"
+                  class="hidden"
+                  (change)="onUploadVendorDicomFileForStudy(detail.study.id, $event)" />
+              </label>
               <a
                 [href]="getStudyAiDicomUrl(detail.study.id)"
                 target="_blank"

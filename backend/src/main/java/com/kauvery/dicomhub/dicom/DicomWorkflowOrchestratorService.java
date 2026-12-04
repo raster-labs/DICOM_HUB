@@ -1114,10 +1114,47 @@ public class DicomWorkflowOrchestratorService {
                 : "PDF_VIA_RIS_API";
 
         byte[] effectiveVendorDicomBytes = returnedDicomBytes;
+        boolean explicitDicomPayloadProvided = (returnedDicomBytes != null && returnedDicomBytes.length > 0)
+                || (returnedBase64Image != null
+                        && returnedBase64Image.toLowerCase(Locale.ROOT).startsWith("data:application/dicom"));
         if ((effectiveVendorDicomBytes == null || effectiveVendorDicomBytes.length == 0)
                 && returnedBase64Image != null
                 && returnedBase64Image.toLowerCase(Locale.ROOT).startsWith("data:application/dicom")) {
             effectiveVendorDicomBytes = xrayToPngConverter.decodeBase64DicomPayload(returnedBase64Image);
+        }
+
+        if (explicitDicomPayloadProvided) {
+            Attributes validatedVendorDs = xrayToPngConverter.parseAndValidateVendorDicomDataset(effectiveVendorDicomBytes);
+            if (validatedVendorDs == null) {
+                job.setStatus("RESULT_VALIDATION_FAILED");
+                job.setLastError("Invalid or corrupted AI vendor DICOM (.dcm) dataset rejected");
+                job.setUpdatedAt(OffsetDateTime.now());
+                job = jobRepository.save(job);
+                auditService.record(
+                        siteId, "RESULT_RECEIVER", "SYSTEM", "RESULT_RETURN",
+                        "CORRUPTED_VENDOR_DICOM_REJECTED", "VendorDeliveryJob", job.getId().toString(),
+                        "BLOCKED", "{\"reason\":\"Invalid or corrupted AI vendor DICOM (.dcm) dataset\"}");
+                liveStreamService.publishJobOrResultEvent(siteId, null, job, null, job.getLastError());
+                throw new IllegalArgumentException(job.getLastError());
+            }
+            String embeddedStudyUid = validatedVendorDs.getString(Tag.StudyInstanceUID);
+            if (embeddedStudyUid != null
+                    && !embeddedStudyUid.isBlank()
+                    && !embeddedStudyUid.trim().equals(mapping.getPseudoStudyUid())
+                    && !embeddedStudyUid.trim().equals(mapping.getOriginalStudyUid())) {
+                job.setStatus("MANUAL_REVIEW");
+                job.setLastError("Quarantined: StudyInstanceUID inside returned DICOM file ("
+                        + embeddedStudyUid.trim() + ") does not match on-premise mapping for job");
+                job.setUpdatedAt(OffsetDateTime.now());
+                job = jobRepository.save(job);
+                auditService.record(
+                        siteId, "RESULT_RECEIVER", "SYSTEM", "RESULT_RETURN",
+                        "PSEUDONYM_MISMATCH_QUARANTINED", "VendorDeliveryJob", job.getId().toString(),
+                        "BLOCKED", "{\"embeddedStudyUid\":\"" + embeddedStudyUid.trim()
+                                + "\",\"expectedPseudoStudyUid\":\"" + mapping.getPseudoStudyUid() + "\"}");
+                liveStreamService.publishJobOrResultEvent(siteId, null, job, null, job.getLastError());
+                throw new IllegalStateException(job.getLastError());
+            }
         }
 
         boolean isDicomFileReturn = (effectiveVendorDicomBytes != null && effectiveVendorDicomBytes.length > 0)
@@ -1360,9 +1397,17 @@ public class DicomWorkflowOrchestratorService {
             resultRecord.setPacsForwarded(true);
             resultRecord.setReportPrefillStatus(draftStatus);
 
+            boolean isAeOnlyDicomMode = "DICOM_FILE_VIA_DICOM_AE".equals(normType)
+                    || ("DICOM_VIA_DICOM_AE".equals(vendorReturnMode)
+                            && !"DICOM_FILE_VIA_RIS_API".equals(normType)
+                            && !normType.contains("BOTH"));
+            boolean sendDicomToRisApi = reidentifiedVendorDicom != null
+                    && risEndpoint.isSupportDicomUpload()
+                    && !isAeOnlyDicomMode;
+
             // Destination Path 1: Dispatch generated PDF report + reportData + generatedBy to RIS / PACS UploadReportServlet API
             // (Skip standalone PDF upload when BOTH PDF + DICOM are being uploaded together in Destination Path 3 below)
-            if (generatedPdf != null && reidentifiedVendorDicom == null) {
+            if (generatedPdf != null && (reidentifiedVendorDicom == null || (!sendDicomToRisApi && isPdfReturn))) {
                 UploadReportServletResult risRes = risUploadService.uploadPdfReportToRis(
                         siteId,
                         job.getId(),
@@ -1452,33 +1497,39 @@ public class DicomWorkflowOrchestratorService {
 
             // Destination Path 3: When receiving a DICOM (.dcm) file from AI Vendor -> Re-identify & deliver to RIS (UploadReportServlet API + PACS/RIS DICOM AE)
             if (reidentifiedVendorDicom != null) {
-                VendorConfig pacsDicomTarget = new VendorConfig();
-                pacsDicomTarget.setSiteId(siteId);
-                pacsDicomTarget.setVendorCode(pacs.getAeTitle());
-                pacsDicomTarget.setVendorName(pacs.getDestinationName());
-                pacsDicomTarget.setConnectorType("DICOM_CSTORE");
-                pacsDicomTarget.setDestinationType("DICOM_ROUTER");
-                pacsDicomTarget.setDestinationAeTitle(pacs.getAeTitle());
-                pacsDicomTarget.setDestinationHost(pacs.getHostAddress());
-                pacsDicomTarget.setDestinationPort(pacs.getDicomPort());
+                boolean forwardToPacsAe = risEndpoint.isForwardDicomToPacsAe()
+                        || isAeOnlyDicomMode
+                        || "DICOM_VIA_DICOM_AE".equals(vendorReturnMode)
+                        || "BOTH_PDF_API_AND_DICOM_AE".equals(vendorReturnMode);
+                String aeStatus;
+                boolean cstoreAccepted = true;
+                if (forwardToPacsAe) {
+                    VendorConfig pacsDicomTarget = new VendorConfig();
+                    pacsDicomTarget.setSiteId(siteId);
+                    pacsDicomTarget.setVendorCode(pacs.getAeTitle());
+                    pacsDicomTarget.setVendorName(pacs.getDestinationName());
+                    pacsDicomTarget.setConnectorType("DICOM_CSTORE");
+                    pacsDicomTarget.setDestinationType("DICOM_ROUTER");
+                    pacsDicomTarget.setDestinationAeTitle(pacs.getAeTitle());
+                    pacsDicomTarget.setDestinationHost(pacs.getHostAddress());
+                    pacsDicomTarget.setDestinationPort(pacs.getDicomPort());
 
-                VendorUploadReceipt cstoreReceipt = dicomCStoreConnector.uploadWorkingCopy(
-                        pacsDicomTarget,
-                        job,
-                        List.of(reidentifiedVendorDicom.reidentifiedDicomPath()),
-                        "AI-DICOM-RETURN-" + job.getId());
-                String aeStatus = (cstoreReceipt.accepted() ? "SENT_DICOM_TO_AE_" : "FAILED_DICOM_AE_")
-                        + pacs.getAeTitle() + "@" + pacs.getHostAddress() + ":" + pacs.getDicomPort();
-                if (aeStatus.length() > 120) {
-                    aeStatus = aeStatus.substring(0, 120);
+                    VendorUploadReceipt cstoreReceipt = dicomCStoreConnector.uploadWorkingCopy(
+                            pacsDicomTarget,
+                            job,
+                            List.of(reidentifiedVendorDicom.reidentifiedDicomPath()),
+                            "AI-DICOM-RETURN-" + job.getId());
+                    cstoreAccepted = cstoreReceipt.accepted();
+                    aeStatus = (cstoreAccepted ? "SENT_DICOM_TO_AE_" : "FAILED_DICOM_AE_")
+                            + pacs.getAeTitle() + "@" + pacs.getHostAddress() + ":" + pacs.getDicomPort();
+                    if (aeStatus.length() > 120) {
+                        aeStatus = aeStatus.substring(0, 120);
+                    }
+                } else {
+                    aeStatus = "SKIPPED_AE_FORWARD_DISABLED";
                 }
                 resultRecord.setDicomAeReturnStatus(aeStatus);
 
-                // Also deliver the re-identified DICOM file to RIS UploadReportServlet if RIS supports DICOM or mode requests RIS API
-                boolean sendDicomToRisApi = risEndpoint.isSupportDicomUpload()
-                        || "DICOM_VIA_RIS_API".equals(vendorReturnMode)
-                        || "BOTH_PDF_API_AND_DICOM_AE".equals(vendorReturnMode)
-                        || isPdfReturn;
                 boolean includePdfInRisUpload = isPdfReturn && generatedPdf != null;
                 if (sendDicomToRisApi) {
                     UploadReportServletResult risDicomRes = risUploadService.uploadDicomFileToRis(
@@ -1522,10 +1573,22 @@ public class DicomWorkflowOrchestratorService {
                                             ? "RIS_PDF_AND_DICOM_UPLOADED"
                                             : "RIS_DICOM_UPLOADED_AND_AE_SENT")
                                     : "RIS_DICOM_UPLOAD_FAILED");
+                    if (!risDicomSuccess) {
+                        String errSummary = "RIS Server Error (HTTP " + risDicomRes.httpStatus()
+                                + " at " + risEndpoint.getTargetUrl() + "): "
+                                + (risDicomRes.reason() != null && !risDicomRes.reason().isBlank()
+                                        ? risDicomRes.reason()
+                                        : risDicomRes.message());
+                        job.setLastError(errSummary);
+                    }
                 } else {
-                    String shortStatus = "DICOM_FILE_AE_SENT:" + pacs.getAeTitle();
-                    resultRecord.setReportPrefillStatus(
-                            shortStatus.length() > 64 ? shortStatus.substring(0, 64) : shortStatus);
+                    resultRecord.setRisDicomUploadStatus(
+                            isAeOnlyDicomMode ? "SKIPPED_AE_ONLY_MODE" : "SKIPPED_RIS_DICOM_DISABLED");
+                    if (!isPdfReturn) {
+                        String shortStatus = "DICOM_FILE_AE_SENT:" + pacs.getAeTitle();
+                        resultRecord.setReportPrefillStatus(
+                                shortStatus.length() > 64 ? shortStatus.substring(0, 64) : shortStatus);
+                    }
                 }
 
                 auditService.record(
@@ -1536,7 +1599,7 @@ public class DicomWorkflowOrchestratorService {
                         "VENDOR_DICOM_FILE_REIDENTIFIED_AND_SENT_TO_RIS_AND_AE",
                         "AiResultRecord",
                         resultRecord.getId().toString(),
-                        cstoreReceipt.accepted() ? "SUCCESS" : "FAILURE",
+                        cstoreAccepted ? "SUCCESS" : "FAILURE",
                         "{\"dicomFileName\":\"" + reidentifiedVendorDicom.dicomFileName()
                                 + "\",\"fileSizeBytes\":" + reidentifiedVendorDicom.fileSizeBytes()
                                 + ",\"pacsAeTitle\":\"" + pacs.getAeTitle()
@@ -1715,6 +1778,74 @@ public class DicomWorkflowOrchestratorService {
                 effectiveFindings,
                 null,
                 effectiveDicomBytes);
+    }
+
+    /**
+     * Checks whether an incoming DICOM C-STORE dataset received on the Hub SCP matches an active
+     * on-premise PseudonymMapping (i.e., an AI vendor returning a DICOM result via C-STORE for a
+     * pseudonymized study). If matched (and not a self-looped unmodified working-copy slice),
+     * re-identifies the DICOM object and dispatches it to RIS UploadReportServlet and PACS AE.
+     */
+    @Transactional
+    public Optional<AiResultRecord> tryReceiveVendorDicomViaCStoreScp(
+            UUID siteId,
+            String callingAeTitle,
+            Attributes fmi,
+            Attributes dataset) {
+        if (dataset == null) {
+            return Optional.empty();
+        }
+        String incomingStudyUid = dataset.getString(Tag.StudyInstanceUID, "").trim();
+        if (incomingStudyUid.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<PseudonymMapping> pmOpt = pseudonymMappingRepository
+                .findBySiteIdAndPseudoStudyUid(siteId, incomingStudyUid);
+        if (pmOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        PseudonymMapping pm = pmOpt.get();
+        String incomingSopUid = dataset.getString(Tag.SOPInstanceUID, "").trim();
+        String deidMethod = dataset.getString(Tag.DeidentificationMethod, "");
+        List<VendorDeliveryJob> studyJobs = jobRepository.findBySiteIdAndStudyId(siteId, pm.getStudyId());
+        for (VendorDeliveryJob j : studyJobs) {
+            if (j.getWorkingCopyDir() != null && !incomingSopUid.isEmpty()) {
+                Path candidateWorkingCopy = Path.of(j.getWorkingCopyDir()).resolve(incomingSopUid + ".dcm");
+                if (Files.exists(candidateWorkingCopy) && deidMethod.contains("DICOM_PS315_BASIC_CONFIDENTIALITY_PROFILE")) {
+                    // Self-looped unmodified outbound working copy slice
+                    return Optional.empty();
+                }
+            }
+        }
+        try {
+            String tsuid = fmi != null
+                    ? fmi.getString(Tag.TransferSyntaxUID, UID.ExplicitVRLittleEndian)
+                    : UID.ExplicitVRLittleEndian;
+            Attributes effectiveFmi = fmi != null ? fmi : dataset.createFileMetaInformation(tsuid);
+            byte[] dicomBytes;
+            try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                 DicomOutputStream dos = new DicomOutputStream(baos, UID.ExplicitVRLittleEndian)) {
+                dos.writeDataset(effectiveFmi, dataset);
+                dicomBytes = baos.toByteArray();
+            }
+            String vendorCode = vendorConfigRepository.findById(pm.getVendorId())
+                    .map(VendorConfig::getVendorCode)
+                    .orElse("GROK-AI-XRAY");
+            String modelName = dataset.getString(Tag.ManufacturerModelName);
+            String modelVersion = dataset.getString(Tag.SoftwareVersions);
+            String findingsJson = dataset.getString(Tag.ImageComments);
+            AiResultRecord result = receiveAndDispatchVendorDicomForStudy(
+                    siteId,
+                    pm.getStudyId(),
+                    vendorCode,
+                    dicomBytes,
+                    findingsJson,
+                    modelName,
+                    modelVersion);
+            return Optional.of(result);
+        } catch (Exception ex) {
+            return Optional.empty();
+        }
     }
 
     @Transactional

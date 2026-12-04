@@ -19,6 +19,7 @@ import com.kauvery.dicomhub.domain.entity.StudyRegionMapping;
 import com.kauvery.dicomhub.domain.entity.VendorConfig;
 import com.kauvery.dicomhub.domain.entity.VendorDeliveryJob;
 import com.kauvery.dicomhub.domain.repository.AiResultRecordRepository;
+import com.kauvery.dicomhub.domain.repository.PseudonymMappingRepository;
 import com.kauvery.dicomhub.domain.repository.RisUploadedReportRepository;
 import com.kauvery.dicomhub.domain.repository.VendorConfigRepository;
 import com.kauvery.dicomhub.domain.repository.VendorDeliveryJobRepository;
@@ -75,6 +76,9 @@ class GrokAiXrayAndRisUploadReportIntegrationTest {
 
     @Autowired
     private RisUploadedReportRepository risUploadedReportRepository;
+
+    @Autowired
+    private PseudonymMappingRepository pseudonymMappingRepository;
 
     @Autowired
     private RisTeleradUploadReportService risUploadService;
@@ -885,6 +889,19 @@ class GrokAiXrayAndRisUploadReportIntegrationTest {
         // 6. Verify logout succeeds
         Map<String, Object> logoutRes = controller.logout(siteId);
         assertThat(logoutRes.get("authenticated")).isEqualTo(false);
+
+        // 7. Verify HubUser password is WRITE_ONLY in JSON serialization (never leaked in API responses)
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
+        String serializedUserJson = assertDoesNotThrow(() -> mapper.writeValueAsString(loginRes.user()));
+        assertThat(serializedUserJson).doesNotContain("\"password\"");
+    }
+
+    private static <T> T assertDoesNotThrow(java.util.concurrent.Callable<T> callable) {
+        try {
+            return callable.call();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 
     @Test
@@ -940,7 +957,7 @@ class GrokAiXrayAndRisUploadReportIntegrationTest {
                     .contains("not verified");
         }
 
-        // 5. Verify RisUploadedReport recorded the DICOM upload transaction and supports .dcm download
+        // 5. Verify RisUploadedReport recorded the DICOM upload transaction and supports BOTH .dcm download AND valid %PDF-1.4 download
         List<RisUploadedReport> risReports = risUploadedReportRepository
                 .findBySiteIdAndStudyIuidOrderByUploadedAtDesc(siteId, studyInstanceUid);
         assertThat(risReports).isNotEmpty();
@@ -953,6 +970,11 @@ class GrokAiXrayAndRisUploadReportIntegrationTest {
         ResponseEntity<byte[]> risDcmDownload = controller.downloadRisUploadedReportDicom(risDcmRep.getId(), siteId);
         assertThat(risDcmDownload.getStatusCode().value()).isEqualTo(200);
         assertThat(risDcmDownload.getBody()).hasSize((int) dicomResult.getDicomFileSizeBytes());
+
+        ResponseEntity<byte[]> risPdfDownloadForDicomReport = controller.downloadRisUploadedReportPdf(risDcmRep.getId(), siteId);
+        assertThat(risPdfDownloadForDicomReport.getStatusCode().value()).isEqualTo(200);
+        assertThat(new String(risPdfDownloadForDicomReport.getBody(), 0, 8, StandardCharsets.US_ASCII))
+                .startsWith("%PDF-1.4");
 
         // 6. Test Dual PDF + DICOM (.dcm) Return Mode (BOTH_PDF_API_AND_DICOM_AE)
         Map<String, Object> dualSimRes = controller.runSimulatorScenario(siteId, "grok-xray-both-pdf-and-dicom-ris");
@@ -976,10 +998,101 @@ class GrokAiXrayAndRisUploadReportIntegrationTest {
         assertThat(dualRisReports).isNotEmpty();
         assertThat(dualRisReports.getFirst().getFileFormat()).isEqualTo("PDF_AND_DICOM");
 
-        // 7. Test on-demand RIS DICOM test-upload endpoint
+        // 7. Test DICOM_VIA_DICOM_AE mode (sends to PACS/RIS DICOM AE only, skipping RIS HTTP servlet upload)
+        Map<String, Object> aeOnlySim = controller.runSimulatorScenario(siteId, "grok-xray-dicom-ae");
+        UUID aeOnlyStudyId = (UUID) aeOnlySim.get("studyId");
+        List<AiResultRecord> aeOnlyResults = aiResultRecordRepository
+                .findBySiteIdAndStudyIdOrderByReceivedAtDesc(siteId, aeOnlyStudyId);
+        assertThat(aeOnlyResults).isNotEmpty();
+        assertThat(aeOnlyResults.getFirst().getDicomAeReturnStatus()).startsWith("SENT_DICOM_TO_AE_");
+        assertThat(aeOnlyResults.getFirst().getRisDicomUploadStatus()).isEqualTo("SKIPPED_AE_ONLY_MODE");
+
+        // 8. Test on-demand RIS DICOM test-upload endpoint
         Map<String, Object> testDcmUpload = controller.testRisDicomUpload(siteId, "Preliminary Report", null, false);
         assertThat(testDcmUpload.get("httpStatus")).isEqualTo(200);
         assertThat(testDcmUpload.get("fileFormat")).isEqualTo("DICOM");
         assertThat((String) testDcmUpload.get("dicomFileName")).endsWith("-AI-VENDOR-DICOM.dcm");
+
+        // 9. Edge Case Attack: Truncated 132-byte "DICM" header and corrupted .dcm uploads MUST be rejected
+        byte[] truncatedDicm = new byte[132];
+        truncatedDicm[128] = 'D';
+        truncatedDicm[129] = 'I';
+        truncatedDicm[130] = 'C';
+        truncatedDicm[131] = 'M';
+        assertThat(risUploadService.isValidDicomBytes(truncatedDicm)).isFalse();
+
+        org.springframework.mock.web.MockMultipartFile corruptedMultipart =
+                new org.springframework.mock.web.MockMultipartFile(
+                        "dicomFile", "corrupted.dcm", "application/dicom", truncatedDicm);
+        assertThatThrownBy(() -> controller.receiveVendorDicomFileWebhook(
+                "VENDOR-GROK-XRAY", siteId, null, null, null, studyId,
+                "grok-2-vision-1212", "2026.03", "{\"findings\":[]}", corruptedMultipart, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid or corrupted AI vendor DICOM");
+
+        assertThatThrownBy(() -> controller.receiveVendorDicomForStudy(
+                studyId, siteId, "VENDOR-GROK-XRAY", "grok-2-vision-1212", "2026.03",
+                "{\"findings\":[]}", corruptedMultipart))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid or corrupted AI vendor DICOM");
+
+        // 10. Edge Case Attack: Unmatched or conflicting pseudoStudyUid in webhook MUST quarantine (never guess a patient/study!)
+        assertThatThrownBy(() -> controller.receiveVendorDicomFileWebhook(
+                "VENDOR-GROK-XRAY", siteId, null, null, "2.25.999999999999999999999", null,
+                "grok-2-vision-1212", "2026.03", "{\"findings\":[]}", null, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Quarantined");
+
+        assertThatThrownBy(() -> controller.receiveVendorDicomFileWebhook(
+                "VENDOR-GROK-XRAY", siteId, null, "NONEXISTENT-VJOB-999", null, null,
+                "grok-2-vision-1212", "2026.03", "{\"findings\":[]}", null, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown vendorJobId");
+
+        // 11. Upload a valid 16x16 AI vendor .dcm file via webhook with ONLY embedded pseudoStudyUid inside the .dcm dataset
+        var studyMapping = pseudonymMappingRepository.findAll().stream()
+                .filter(pm -> siteId.equals(pm.getSiteId()) && studyId.equals(pm.getStudyId()))
+                .findFirst()
+                .orElseThrow();
+        Attributes smallVendorDs = new Attributes();
+        smallVendorDs.setString(Tag.SOPClassUID, VR.UI, UID.SecondaryCaptureImageStorage);
+        smallVendorDs.setString(Tag.SOPInstanceUID, VR.UI, UIDUtils.createUID());
+        smallVendorDs.setString(Tag.StudyInstanceUID, VR.UI, studyMapping.getPseudoStudyUid());
+        smallVendorDs.setString(Tag.SeriesInstanceUID, VR.UI, UIDUtils.createUID());
+        smallVendorDs.setString(Tag.Modality, VR.CS, "DX");
+        smallVendorDs.setString(Tag.PatientID, VR.LO, studyMapping.getPseudoPatientId());
+        smallVendorDs.setInt(Tag.SamplesPerPixel, VR.US, 1);
+        smallVendorDs.setString(Tag.PhotometricInterpretation, VR.CS, "MONOCHROME2");
+        smallVendorDs.setInt(Tag.Rows, VR.US, 16);
+        smallVendorDs.setInt(Tag.Columns, VR.US, 16);
+        smallVendorDs.setInt(Tag.BitsAllocated, VR.US, 8);
+        smallVendorDs.setInt(Tag.BitsStored, VR.US, 8);
+        smallVendorDs.setInt(Tag.HighBit, VR.US, 7);
+        byte[] smallPixels = new byte[16 * 16];
+        java.util.Arrays.fill(smallPixels, (byte) 180);
+        smallVendorDs.setBytes(Tag.PixelData, VR.OB, smallPixels);
+        byte[] smallVendorDcmBytes;
+        try (java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+             org.dcm4che3.io.DicomOutputStream dos = new org.dcm4che3.io.DicomOutputStream(baos, UID.ExplicitVRLittleEndian)) {
+            dos.writeDataset(smallVendorDs.createFileMetaInformation(UID.ExplicitVRLittleEndian), smallVendorDs);
+            smallVendorDcmBytes = baos.toByteArray();
+        }
+
+        org.springframework.mock.web.MockMultipartFile validSmallDcmMultipart =
+                new org.springframework.mock.web.MockMultipartFile(
+                        "dicomFile", "vendor-16x16.dcm", "application/dicom", smallVendorDcmBytes);
+        AiResultRecord webhookMatchedByEmbeddedUid = controller.receiveVendorDicomFileWebhook(
+                "VENDOR-GROK-XRAY", siteId, null, null, null, null,
+                "grok-2-vision-1212", "2026.03", "{\"findings\":[]}", validSmallDcmMultipart, null);
+        assertThat(webhookMatchedByEmbeddedUid.getStudyId()).isEqualTo(studyId);
+        assertThat(webhookMatchedByEmbeddedUid.isReidentified()).isTrue();
+        try (org.dcm4che3.io.DicomInputStream dis = new org.dcm4che3.io.DicomInputStream(
+                Path.of(webhookMatchedByEmbeddedUid.getDicomStoragePath()).toFile())) {
+            Attributes reidSmall = dis.readDataset();
+            assertThat(reidSmall.getString(Tag.StudyInstanceUID)).isEqualTo(studyInstanceUid);
+            assertThat(reidSmall.getInt(Tag.Rows, 0)).isEqualTo(16);
+            assertThat(reidSmall.getInt(Tag.Columns, 0)).isEqualTo(16);
+            assertThat(reidSmall.getString(Tag.SeriesDescription)).contains("not verified");
+        }
     }
 }
