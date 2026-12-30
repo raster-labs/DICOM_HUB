@@ -1,11 +1,17 @@
 package com.kauvery.dicomhub.dicom;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kauvery.dicomhub.audit.AuditService;
 import com.kauvery.dicomhub.config.HubProperties;
 import com.kauvery.dicomhub.domain.entity.DicomNodeSettings;
 import com.kauvery.dicomhub.domain.entity.DicomSource;
 import com.kauvery.dicomhub.domain.entity.InstanceRecord;
 import com.kauvery.dicomhub.domain.entity.VendorDeliveryJob;
 import com.kauvery.dicomhub.domain.repository.DicomSourceRepository;
+import com.kauvery.dicomhub.domain.repository.InstanceRecordRepository;
+import com.kauvery.dicomhub.domain.repository.StorageCommitmentRecordRepository;
+import com.kauvery.dicomhub.security.PseudonymCryptoService;
+import org.springframework.beans.factory.annotation.Autowired;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
@@ -48,6 +54,13 @@ public class DicomNetworkScpService {
     private final HubProperties hubProperties;
     private final DicomSourceRepository dicomSourceRepository;
     private final DicomWorkflowOrchestratorService orchestratorService;
+
+    @Autowired(required = false) private InstanceRecordRepository instanceRecordRepository;
+    @Autowired(required = false) private StorageCommitmentRecordRepository stgCmtRepository;
+    @Autowired(required = false) private PseudonymCryptoService cryptoService;
+    @Autowired(required = false) private AuditService auditService;
+    @Autowired(required = false) private ObjectMapper objectMapper;
+    @Autowired(required = false) private DicomTlsContextHelper tlsContextHelper;
 
     private Device device;
     private ApplicationEntity ae;
@@ -106,6 +119,15 @@ public class DicomNetworkScpService {
 
         DicomServiceRegistry serviceRegistry = new DicomServiceRegistry();
         serviceRegistry.addDicomService(new BasicCEchoSCP());
+        if (instanceRecordRepository != null && stgCmtRepository != null && cryptoService != null && auditService != null && objectMapper != null) {
+            serviceRegistry.addDicomService(new StorageCommitmentScpHandler(
+                    this::resolveSiteIdForCallingAe,
+                    instanceRecordRepository,
+                    stgCmtRepository,
+                    cryptoService,
+                    auditService,
+                    objectMapper));
+        }
         serviceRegistry.addDicomService(new BasicCStoreSCP("*") {
             @Override
             protected void store(
@@ -288,6 +310,81 @@ public class DicomNetworkScpService {
         if (settings.getMaxConcurrentAssociations() >= 1) {
             conn.setMaxOpsInvoked(settings.getMaxConcurrentAssociations());
         }
+        if (settings.isTlsEnabled() && tlsContextHelper != null
+                && settings.getTlsKeystorePath() != null && !settings.getTlsKeystorePath().isBlank()) {
+            try {
+                tlsContextHelper.configureDeviceAndConnectionTls(
+                        device,
+                        conn,
+                        settings.getTlsKeystorePath(),
+                        settings.getTlsKeystorePasswordEnc(),
+                        settings.getTlsTruststorePath(),
+                        settings.getTlsTruststorePasswordEnc(),
+                        settings.getTlsCipherSuites(),
+                        settings.isTlsRequireClientAuth());
+            } catch (Exception ex) {
+                log.error("Failed to apply DICOM TLS 1.2/1.3 configuration to SCP: {}", ex.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Creates an isolated Storage SCP Device (supporting TLS 1.2/1.3 and Storage Commitment N-ACTION/N-EVENT-REPORT)
+     * useful for dual-port TLS listeners and loopback integration verification.
+     */
+    public Device createStandaloneScpDevice(String aeTitle, String host, int port, DicomNodeSettings tlsSettings) throws Exception {
+        Device standalone = new Device("dicom-hub-tls-scp-" + port);
+        ApplicationEntity localAe = new ApplicationEntity(aeTitle);
+        Connection localConn = new Connection();
+        localConn.setHostname(host);
+        localConn.setPort(port);
+        localAe.setAssociationAcceptor(true);
+        localAe.addConnection(localConn);
+        localAe.addTransferCapability(new TransferCapability(null, "*", TransferCapability.Role.SCP, "*"));
+
+        DicomServiceRegistry reg = new DicomServiceRegistry();
+        reg.addDicomService(new BasicCEchoSCP());
+        if (instanceRecordRepository != null && stgCmtRepository != null && cryptoService != null && auditService != null && objectMapper != null) {
+            reg.addDicomService(new StorageCommitmentScpHandler(
+                    this::resolveSiteIdForCallingAe,
+                    instanceRecordRepository,
+                    stgCmtRepository,
+                    cryptoService,
+                    auditService,
+                    objectMapper));
+        }
+        reg.addDicomService(new BasicCStoreSCP("*") {
+            @Override
+            protected void store(Association as, PresentationContext pc, Attributes rq, PDVInputStream data, Attributes rsp) throws IOException {
+                String cuid = rq.getString(Tag.AffectedSOPClassUID);
+                String iuid = rq.getString(Tag.AffectedSOPInstanceUID);
+                String tsuid = pc.getTransferSyntax();
+                Attributes fmi = Attributes.createFileMetaInformation(iuid, cuid, tsuid);
+                Attributes ds;
+                try (DicomInputStream dis = new DicomInputStream(data, tsuid)) {
+                    ds = dis.readDataset();
+                }
+                orchestratorService.ingestDicomInstance(
+                        resolveSiteIdForCallingAe(as.getCallingAET()), as.getCallingAET(), as.getCalledAET(), fmi, ds);
+            }
+        });
+        standalone.setDimseRQHandler(reg);
+        standalone.addConnection(localConn);
+        standalone.addApplicationEntity(localAe);
+        if (tlsSettings != null && tlsSettings.isTlsEnabled() && tlsContextHelper != null) {
+            tlsContextHelper.configureDeviceAndConnectionTls(
+                    standalone,
+                    localConn,
+                    tlsSettings.getTlsKeystorePath(),
+                    tlsSettings.getTlsKeystorePasswordEnc(),
+                    tlsSettings.getTlsTruststorePath(),
+                    tlsSettings.getTlsTruststorePasswordEnc(),
+                    tlsSettings.getTlsCipherSuites(),
+                    tlsSettings.isTlsRequireClientAuth());
+        }
+        standalone.setExecutor(Executors.newCachedThreadPool());
+        standalone.setScheduledExecutor(Executors.newSingleThreadScheduledExecutor());
+        return standalone;
     }
 
     @PreDestroy

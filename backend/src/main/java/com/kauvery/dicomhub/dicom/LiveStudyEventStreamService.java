@@ -298,6 +298,33 @@ public class LiveStudyEventStreamService {
     }
 
     /**
+     * Publishes a custom named SSE event (e.g., STAT_ALERT_RAISED, STAT_ALERT_ACKNOWLEDGED)
+     * to all active dashboard subscribers for the given hospital site_id.
+     */
+    public void publishCustomEvent(UUID siteId, String eventName, Object payload) {
+        if (siteId == null || eventName == null || eventName.isBlank()) {
+            return;
+        }
+        CopyOnWriteArrayList<SubscriberRegistration> registrations = siteEmitters.get(siteId);
+        if (registrations == null || registrations.isEmpty()) {
+            return;
+        }
+        List<SubscriberRegistration> dead = new ArrayList<>();
+        for (SubscriberRegistration reg : registrations) {
+            try {
+                reg.emitter().send(SseEmitter.event()
+                        .name(eventName)
+                        .data(payload != null ? payload : Map.of()));
+            } catch (Exception e) {
+                dead.add(reg);
+            }
+        }
+        if (!dead.isEmpty()) {
+            registrations.removeAll(dead);
+        }
+    }
+
+    /**
      * Periodic 15-second SSE heartbeat comment (: heartbeat) to keep reverse-proxy / LAN
      * connections alive and evict any disconnected client emitters.
      */

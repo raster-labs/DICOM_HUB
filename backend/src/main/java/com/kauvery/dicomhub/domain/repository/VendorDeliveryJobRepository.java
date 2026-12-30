@@ -20,6 +20,7 @@ public interface VendorDeliveryJobRepository extends JpaRepository<VendorDeliver
     Optional<VendorDeliveryJob> findBySiteIdAndVendorJobId(UUID siteId, String vendorJobId);
     List<VendorDeliveryJob> findBySiteIdAndVendorId(UUID siteId, UUID vendorId);
     List<VendorDeliveryJob> findByStatusOrderByCreatedAtAsc(String status);
+    List<VendorDeliveryJob> findByStatusInOrderByUpdatedAtAsc(List<String> statuses);
     long countBySiteIdAndStatus(UUID siteId, String status);
     long countBySiteIdAndVendorIdAndStatus(UUID siteId, UUID vendorId, String status);
 

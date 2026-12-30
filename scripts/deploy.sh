@@ -28,10 +28,12 @@ if [[ ! -f .env ]]; then
   if command -v openssl >/dev/null 2>&1; then
     NEW_AES_KEY="$(openssl rand -base64 32)"
     NEW_DB_PASS="$(openssl rand -hex 16)"
+    NEW_JWT_SECRET="$(openssl rand -hex 32)"
     sed -i.bak "s|HUB_PSEUDONYM_AES_KEY_B64=.*|HUB_PSEUDONYM_AES_KEY_B64=${NEW_AES_KEY}|g" .env
     sed -i.bak "s|POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=${NEW_DB_PASS}|g" .env
+    sed -i.bak "s|HUB_JWT_SECRET=.*|HUB_JWT_SECRET=${NEW_JWT_SECRET}|g" .env
     rm -f .env.bak
-    echo "      Generated unique production AES-256-GCM pseudonym vault key and PostgreSQL password in .env"
+    echo "      Generated unique production AES-256-GCM pseudonym vault key, JWT signing secret, and PostgreSQL password in .env"
   fi
 else
   echo "[1/4] Using existing .env configuration."

@@ -52,6 +52,15 @@ public class DeidProfile {
     @Column(name = "active", nullable = false)
     private boolean active = true;
 
+    @Column(name = "ocr_pixel_scan_enabled", nullable = false)
+    private boolean ocrPixelScanEnabled = false;
+
+    @Column(name = "ocr_confidence_threshold", nullable = false)
+    private double ocrConfidenceThreshold = 55.0;
+
+    @Column(name = "ocr_safe_markers_whitelist", nullable = false, length = 512)
+    private String ocrSafeMarkersWhitelist = "L,R,PA,AP,LAT,SUPINE,ERECT,PORTABLE,UPRIGHT,DECUBITUS";
+
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -86,6 +95,14 @@ public class DeidProfile {
     public void setPrivateTagAllowList(String privateTagAllowList) { this.privateTagAllowList = privateTagAllowList != null ? privateTagAllowList : ""; }
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
+    public boolean isOcrPixelScanEnabled() { return ocrPixelScanEnabled; }
+    public void setOcrPixelScanEnabled(boolean ocrPixelScanEnabled) { this.ocrPixelScanEnabled = ocrPixelScanEnabled; }
+    public double getOcrConfidenceThreshold() { return ocrConfidenceThreshold; }
+    public void setOcrConfidenceThreshold(double ocrConfidenceThreshold) { this.ocrConfidenceThreshold = ocrConfidenceThreshold; }
+    public String getOcrSafeMarkersWhitelist() { return ocrSafeMarkersWhitelist; }
+    public void setOcrSafeMarkersWhitelist(String ocrSafeMarkersWhitelist) {
+        this.ocrSafeMarkersWhitelist = ocrSafeMarkersWhitelist != null ? ocrSafeMarkersWhitelist : "";
+    }
     public OffsetDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(OffsetDateTime createdAt) { this.createdAt = createdAt; }
 }

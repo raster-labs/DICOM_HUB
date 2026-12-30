@@ -91,6 +91,21 @@ public class AiResultRecord {
     @Column(name = "radiologist_disposition")
     private String radiologistDisposition = "PENDING_REVIEW";
 
+    @Column(name = "urgency_level", nullable = false)
+    private String urgencyLevel = "ROUTINE";
+
+    @Column(name = "critical_finding_summary", length = 512)
+    private String criticalFindingSummary;
+
+    @Column(name = "stat_acknowledged_by", length = 128)
+    private String statAcknowledgedBy;
+
+    @Column(name = "stat_acknowledged_at")
+    private OffsetDateTime statAcknowledgedAt;
+
+    @Column(name = "sla_deadline_at")
+    private OffsetDateTime slaDeadlineAt;
+
     @Column(name = "received_at", nullable = false)
     private OffsetDateTime receivedAt = OffsetDateTime.now();
 
@@ -178,6 +193,16 @@ public class AiResultRecord {
     }
     public String getRadiologistDisposition() { return radiologistDisposition; }
     public void setRadiologistDisposition(String radiologistDisposition) { this.radiologistDisposition = radiologistDisposition; }
+    public String getUrgencyLevel() { return urgencyLevel; }
+    public void setUrgencyLevel(String urgencyLevel) { this.urgencyLevel = urgencyLevel; }
+    public String getCriticalFindingSummary() { return criticalFindingSummary; }
+    public void setCriticalFindingSummary(String criticalFindingSummary) { this.criticalFindingSummary = criticalFindingSummary; }
+    public String getStatAcknowledgedBy() { return statAcknowledgedBy; }
+    public void setStatAcknowledgedBy(String statAcknowledgedBy) { this.statAcknowledgedBy = statAcknowledgedBy; }
+    public OffsetDateTime getStatAcknowledgedAt() { return statAcknowledgedAt; }
+    public void setStatAcknowledgedAt(OffsetDateTime statAcknowledgedAt) { this.statAcknowledgedAt = statAcknowledgedAt; }
+    public OffsetDateTime getSlaDeadlineAt() { return slaDeadlineAt; }
+    public void setSlaDeadlineAt(OffsetDateTime slaDeadlineAt) { this.slaDeadlineAt = slaDeadlineAt; }
     public OffsetDateTime getReceivedAt() { return receivedAt; }
     public void setReceivedAt(OffsetDateTime receivedAt) { this.receivedAt = receivedAt; }
 }

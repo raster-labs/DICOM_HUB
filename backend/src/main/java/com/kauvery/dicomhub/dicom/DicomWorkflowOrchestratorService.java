@@ -1,5 +1,7 @@
 package com.kauvery.dicomhub.dicom;
 
+import com.kauvery.dicomhub.alerts.AlertNotificationDispatcher;
+import com.kauvery.dicomhub.alerts.SlaAndStatTriageService;
 import com.kauvery.dicomhub.audit.AuditService;
 import com.kauvery.dicomhub.config.HubProperties;
 import com.kauvery.dicomhub.deid.DicomPs315DeidentifierService;
@@ -63,6 +65,7 @@ import org.dcm4che3.data.Tag;
 import org.dcm4che3.data.UID;
 import org.dcm4che3.data.VR;
 import org.dcm4che3.io.DicomOutputStream;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -111,6 +114,12 @@ public class DicomWorkflowOrchestratorService {
     private final TransactionTemplate transactionTemplate;
     private final Set<UUID> activeJobUploads = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Object> studyIngestLocks = new ConcurrentHashMap<>();
+
+    @Autowired(required = false)
+    private SlaAndStatTriageService slaAndStatTriageService;
+
+    @Autowired(required = false)
+    private AlertNotificationDispatcher alertNotificationDispatcher;
 
     public DicomWorkflowOrchestratorService(
             HubProperties hubProperties,
@@ -964,8 +973,30 @@ public class DicomWorkflowOrchestratorService {
                 }
                 return job;
             } else {
+                boolean isTransient = receipt.message() != null && receipt.message().startsWith("TRANSIENT_");
+                if (isTransient && attemptNum < job.getMaxAttempts()) {
+                    long backoffSeconds = (long) Math.min(300, Math.pow(2, attemptNum) * 5);
+                    attempt.setOutcome("TRANSIENT_ERROR");
+                    attempt.setStatusCode("503");
+                    attempt.setResponseSummary(receipt.message());
+                    attemptRepository.save(attempt);
+
+                    job.setStatus("RETRY_WAIT");
+                    job.setNextRetryAt(OffsetDateTime.now().plusSeconds(backoffSeconds));
+                    job.setLastError(receipt.message());
+                    job.setUpdatedAt(OffsetDateTime.now());
+                    VendorDeliveryJob retryJob = jobRepository.save(job);
+                    liveStreamService.publishJobOrResultEvent(
+                            siteId,
+                            null,
+                            retryJob,
+                            null,
+                            "Outbound transfer RETRY_WAIT (Attempt " + attemptNum + "): " + retryJob.getLastError());
+                    return retryJob;
+                }
+
                 attempt.setOutcome("PERMANENT_ERROR");
-                attempt.setStatusCode("422");
+                attempt.setStatusCode(isTransient ? "503" : "422");
                 attempt.setResponseSummary(receipt.message());
                 attemptRepository.save(attempt);
 
@@ -973,6 +1004,16 @@ public class DicomWorkflowOrchestratorService {
                 job.setLastError(receipt.message());
                 job.setUpdatedAt(OffsetDateTime.now());
                 VendorDeliveryJob failedJob = jobRepository.save(job);
+                if (alertNotificationDispatcher != null) {
+                    alertNotificationDispatcher.dispatchEvent(
+                            siteId,
+                            "JOB_FAILED",
+                            "CRITICAL",
+                            "AI Vendor Delivery Failed (" + vendor.getVendorCode() + ")",
+                            failedJob.getLastError() != null ? failedJob.getLastError() : "Delivery failed permanently",
+                            "JOB-FAIL-" + failedJob.getId(),
+                            java.util.Map.of("jobId", failedJob.getId().toString(), "vendorCode", vendor.getVendorCode()));
+                }
                 liveStreamService.publishJobOrResultEvent(
                         siteId,
                         null,
@@ -1612,6 +1653,9 @@ public class DicomWorkflowOrchestratorService {
         }
         resultRecord.setReceivedAt(OffsetDateTime.now());
         resultRecord = aiResultRecordRepository.save(resultRecord);
+        if (slaAndStatTriageService != null) {
+            resultRecord = slaAndStatTriageService.evaluateAndEscalateResult(siteId, study, vendor, resultRecord);
+        }
 
         job.setResultReceivedAt(OffsetDateTime.now());
         job.setStatus("COMPLETED");

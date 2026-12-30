@@ -411,6 +411,10 @@ export interface HubUser {
   canDeleteDicomConfig: boolean;
   canManageUsers: boolean;
   active: boolean;
+  mustChangePassword?: boolean;
+  failedLoginAttempts?: number;
+  lockedUntil?: string | null;
+  authProvider?: string;
   lastLoginAt?: string;
   createdAt?: string;
 }
@@ -421,6 +425,9 @@ export interface AuthLoginResponse {
   message: string;
   user: HubUser;
   siteId: string;
+  mustChangePassword?: boolean;
+  authProvider?: string;
+  expiresInMinutes?: number;
 }
 
 export interface CleanupPolicy {
@@ -567,6 +574,9 @@ export interface DeidProfile {
   privateTagAllowList: string;
   burnedInTextAction: 'BLOCK_STUDY' | 'MASK_PIXEL_REGION' | string;
   blockOnBurnedInText: boolean;
+  ocrPixelScanEnabled?: boolean;
+  ocrConfidenceThreshold?: number;
+  ocrSafeMarkersWhitelist?: string;
   active: boolean;
   createdAt?: string;
 }
@@ -673,5 +683,407 @@ export interface RecordPurgeResult {
   triggerSource: string;
   executedAt: string;
   summaryMessage: string;
+}
+
+// =========================================================================
+// Wave 1 Feature Models (#4 Uploader, #2 Hybrid DICOM Viewer, #1 Validation)
+// =========================================================================
+
+export interface UploadFileError {
+  fileName: string;
+  reason: string;
+}
+
+export interface StudyUploadResponse {
+  siteId: string;
+  totalFilesProcessed: number;
+  storedInstances: number;
+  duplicateInstances: number;
+  failedFilesCount: number;
+  studyIds: string[];
+  jobsCreated: number;
+  errors: UploadFileError[];
+  message: string;
+}
+
+export interface WindowPreset {
+  code: string;
+  label: string;
+  windowCenter: number | null;
+  windowWidth: number | null;
+}
+
+export interface ViewerInstance {
+  instanceId: string;
+  sopInstanceUid: string;
+  seriesInstanceUid: string;
+  instanceNumber: number;
+  sliceLocation: number | null;
+  rows: number;
+  cols: number;
+  numberOfFrames: number;
+  defaultWc: number | null;
+  defaultWw: number | null;
+  sliceThicknessMm: number | null;
+  photometricInterpretation: string;
+}
+
+export interface ViewerSeries {
+  seriesInstanceUid: string;
+  seriesNumber: number;
+  modality: string;
+  seriesDescription: string;
+  instanceCount: number;
+  instances: ViewerInstance[];
+}
+
+export interface OverlayGeometry {
+  id: string;
+  shape: 'BOX' | 'POLYGON' | 'MARKER' | string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  normalized: boolean;
+  label: string;
+  observation: string;
+  severity: string;
+  confidence: number;
+  targetSopInstanceUid: string;
+}
+
+export interface AiResultOverlayGroup {
+  resultId: string;
+  modelName: string;
+  modelVersion: string;
+  generatedBy: string;
+  seriesDescriptionLabel: string;
+  radiologistDisposition: string;
+  urgencyLevel: string;
+  anatomicalSummary: string;
+  impressionDraft: string;
+  positive: boolean;
+  maxConfidence: number;
+  overlays: OverlayGeometry[];
+}
+
+export interface ViewerStudyManifest {
+  studyId: string;
+  siteId: string;
+  studyInstanceUid: string;
+  patientId: string;
+  patientName: string;
+  patientAge?: string;
+  patientSex?: string;
+  accessionNumber?: string;
+  modality: string;
+  studyDescription: string;
+  canonicalRegion?: string;
+  totalInstances: number;
+  presets: WindowPreset[];
+  series: ViewerSeries[];
+  aiOverlays: AiResultOverlayGroup[];
+}
+
+export interface ValidationDatasetItemView {
+  id: string;
+  studyId: string;
+  patientId: string;
+  patientName: string;
+  accessionNumber: string;
+  modality: string;
+  studyDescription: string;
+  groundTruthLabel: number;
+  groundTruthSource: string;
+  notes: string;
+  createdAt: string;
+}
+
+export interface ValidationDatasetView {
+  id: string;
+  siteId: string;
+  name: string;
+  description: string;
+  modality: string;
+  targetFinding: string;
+  createdBy: string;
+  totalItems: number;
+  positiveItems: number;
+  negativeItems: number;
+  createdAt: string;
+  items: ValidationDatasetItemView[];
+}
+
+export interface ConfusionMatrix {
+  tp: number;
+  fp: number;
+  tn: number;
+  fn: number;
+}
+
+export interface RocPoint {
+  fpr: number;
+  tpr: number;
+  threshold: number | null;
+}
+
+export interface ValidationMetrics {
+  n: number;
+  positives: number;
+  negatives: number;
+  prevalence: number | null;
+  threshold: number;
+  auc: number | null;
+  accuracy: number | null;
+  sensitivity: number | null;
+  specificity: number | null;
+  ppv: number | null;
+  npv: number | null;
+  f1: number | null;
+  confusion: ConfusionMatrix;
+  roc: RocPoint[];
+}
+
+export interface ValidationRunItemView {
+  id: string;
+  studyId: string;
+  patientId: string;
+  patientName: string;
+  accessionNumber: string;
+  modality: string;
+  studyDescription: string;
+  gtLabel: number;
+  predScore: number;
+  predLabel: number;
+  correct: boolean;
+  latencyMs: number;
+  predictionJson?: string;
+  errorMessage?: string;
+}
+
+export interface ValidationRunView {
+  id: string;
+  siteId: string;
+  datasetId: string;
+  datasetName: string;
+  vendorId: string;
+  vendorCode: string;
+  vendorName: string;
+  executionMode: 'SHADOW_LIVE_REPLAY' | 'CACHED_RESULTS' | string;
+  status: string;
+  threshold: number;
+  totalCases: number;
+  completedCases: number;
+  metrics: ValidationMetrics;
+  errorMessage?: string;
+  createdBy: string;
+  createdAt: string;
+  finishedAt?: string;
+  items: ValidationRunItemView[];
+}
+
+// =========================================================================
+// Wave 2 Feature Models (#13 External Alert Channels, #14 STAT Triage)
+// =========================================================================
+
+export interface AlertNotificationChannel {
+  id: string;
+  siteId: string;
+  channelName: string;
+  channelType: 'WEBHOOK' | 'SLACK' | 'TEAMS' | 'EMAIL_SMTP' | string;
+  targetEndpoint?: string;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpUsername?: string;
+  smtpFrom?: string;
+  recipients?: string;
+  triggerEvents: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface AlertDeliveryLog {
+  id: string;
+  siteId: string;
+  channelId: string;
+  eventType: string;
+  severity: string;
+  payloadSummary: string;
+  httpStatus?: number;
+  outcome: 'DELIVERED' | 'FAILED' | string;
+  errorMessage?: string;
+  sentAt: string;
+}
+
+export interface StatTriageItem {
+  resultId: string;
+  studyId: string;
+  siteId: string;
+  urgencyLevel: 'STAT' | 'URGENT' | 'ROUTINE' | string;
+  criticalFindingSummary: string;
+  modelName: string;
+  modelVersion: string;
+  patientId: string;
+  patientName: string;
+  accessionNumber: string;
+  modality: string;
+  studyDescription: string;
+  receivedAt: string;
+  slaDeadlineAt: string;
+  remainingSeconds: number;
+  slaBreached: boolean;
+  statAcknowledgedBy?: string;
+  statAcknowledgedAt?: string;
+}
+
+// =========================================================================
+// Wave 3 Feature Models (#5 Marketplace, #3 Drift/SLA Analytics, #15 Governance, #12 StgCmt)
+// =========================================================================
+
+export interface MarketplaceTemplateView {
+  id: string;
+  templateCode: string;
+  vendorName: string;
+  useCaseName: string;
+  modality: string;
+  bodyPart: string;
+  studyDescriptionPattern: string;
+  connectorType: string;
+  outboundImageFormat: string;
+  returnDeliveryMode: string;
+  defaultApiUrl: string;
+  defaultAuthType: string;
+  defaultModelName: string;
+  regulatoryBadge: string;
+  slaMinutes: number;
+  description: string;
+  installedInSite: boolean;
+}
+
+export interface MarketplaceInstallOutcome {
+  installed: boolean;
+  templateCode: string;
+  vendorId: string;
+  vendorCode: string;
+  routingRuleId?: string;
+  cleanupPolicyId?: string;
+  shadowMode: boolean;
+  message: string;
+}
+
+export interface VolumeTrendPoint {
+  bucketLabel: string;
+  studiesReceived: number;
+  jobsCompleted: number;
+  jobsFailed: number;
+}
+
+export interface VendorSlaLatency {
+  vendorId: string;
+  vendorCode: string;
+  vendorName: string;
+  totalJobs: number;
+  completedJobs: number;
+  failedJobs: number;
+  avgTurnaroundSeconds: number;
+  p50Seconds: number;
+  p95Seconds: number;
+  slaMinutes: number;
+  slaCompliancePercent: number;
+}
+
+export interface ModelDriftMetric {
+  vendorId: string;
+  vendorCode: string;
+  vendorName: string;
+  modelName: string;
+  recent7dCount: number;
+  baseline30dCount: number;
+  recent7dPositivityRate: number;
+  baseline30dPositivityRate: number;
+  positivityDelta: number;
+  recent7dAvgConfidence: number;
+  baseline30dAvgConfidence: number;
+  driftAlert: boolean;
+  driftReason: string;
+}
+
+export interface ClinicalAgreementRow {
+  vendorId: string;
+  vendorCode: string;
+  vendorName: string;
+  acceptedCount: number;
+  editedCount: number;
+  rejectedCount: number;
+  pendingReviewCount: number;
+  agreementRatePercent: number;
+}
+
+export interface AnalyticsOverview {
+  siteId: string;
+  range: string;
+  totalStudiesInRange: number;
+  totalJobsInRange: number;
+  totalResultsInRange: number;
+  driftAlertsCount: number;
+  volumeTrends: VolumeTrendPoint[];
+  vendorSlaMetrics: VendorSlaLatency[];
+  modelDriftMetrics: ModelDriftMetric[];
+  clinicalAgreementMatrix: ClinicalAgreementRow[];
+}
+
+export interface HashChainVerification {
+  siteId: string;
+  valid: boolean;
+  checkedCount: number;
+  legacyUnhashedCount: number;
+  brokenEventId?: string | null;
+  lastVerifiedHash: string;
+  message: string;
+}
+
+export interface DiskQuotaStatus {
+  siteId: string;
+  storageRoot: string;
+  totalBytes: number;
+  usableBytes: number;
+  usedBytes: number;
+  usedPercent: number;
+  warnThresholdPercent: number;
+  criticalThresholdPercent: number;
+  autoEmergencyPurgeEnabled: boolean;
+  healthStatus: 'HEALTHY' | 'WARNING' | 'CRITICAL' | string;
+  emergencyCleanedJobs: number;
+}
+
+export interface DpdpErasureRequest {
+  id: string;
+  siteId: string;
+  patientIdHash: string;
+  requestReference: string;
+  reason?: string;
+  legalHoldChecked: boolean;
+  status: string;
+  studiesErased: number;
+  filesErased: number;
+  pseudonymsErased: number;
+  requestedBy: string;
+  executedBy?: string;
+  createdAt: string;
+  completedAt?: string;
+}
+
+export interface StorageCommitmentRecord {
+  id: string;
+  siteId: string;
+  transactionUid: string;
+  callingAeTitle: string;
+  requestedCount: number;
+  committedCount: number;
+  failedCount: number;
+  status: string;
+  committedSopsJson?: string;
+  failedSopsJson?: string;
+  createdAt: string;
 }
 

@@ -31,14 +31,38 @@ import {
   StudyDetailTimeline,
   StudyRecord,
   StudyRegionMapping,
+  StudyUploadResponse,
   ToastMessage,
   UniversalSearchHit,
   VendorConfig,
   VendorDeliveryJob,
   VendorMetricRow
 } from './app.models';
+import {
+  AUTH_EXPIRED_EVENT,
+  AUTH_TOKEN_STORAGE_KEY,
+  AUTH_USER_STORAGE_KEY
+} from './core/auth/auth.interceptor';
+import { StudyUploadModalComponent } from './features/uploader/study-upload-modal.component';
+import { DicomViewerComponent } from './features/viewer/dicom-viewer.component';
+import { ValidationSuiteComponent } from './features/validation/validation-suite.component';
+import { StatTriageBannerComponent } from './features/triage/stat-triage-banner.component';
+import { AlertChannelsPanelComponent } from './features/alerts/alert-channels-panel.component';
+import { MarketplaceComponent } from './features/marketplace/marketplace.component';
+import { AnalyticsDashboardComponent } from './features/analytics/analytics-dashboard.component';
+import { AuditGovernancePanelComponent } from './features/governance/audit-governance-panel.component';
 
-export type MainPage = 'dashboard' | 'studies' | 'dicom-config' | 'queue-results' | 'retention' | 'users' | 'audit';
+export type MainPage =
+  | 'dashboard'
+  | 'studies'
+  | 'validation'
+  | 'analytics'
+  | 'marketplace'
+  | 'dicom-config'
+  | 'queue-results'
+  | 'retention'
+  | 'users'
+  | 'audit';
 export type DicomConfigSubTab =
   | 'local-ae'
   | 'sources'
@@ -60,6 +84,8 @@ export type ActiveModalType =
   | 'user'
   | 'study-inspector'
   | 'study-receiving-status'
+  | 'study-upload'
+  | 'change-password'
   | 'live-stream-sim'
   | 'cecho-diagnostic'
   | 'rule-sandbox'
@@ -72,7 +98,18 @@ export type ActiveModalType =
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [
+    CommonModule,
+    FormsModule,
+    StudyUploadModalComponent,
+    DicomViewerComponent,
+    ValidationSuiteComponent,
+    StatTriageBannerComponent,
+    AlertChannelsPanelComponent,
+    MarketplaceComponent,
+    AnalyticsDashboardComponent,
+    AuditGovernancePanelComponent
+  ],
   templateUrl: './app.component.html'
 })
 export class AppComponent implements OnInit, OnDestroy {
@@ -84,6 +121,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private eventSource: EventSource | null = null;
   private sseReconnectTimeout: any = null;
   private readonly visibilityChangeHandler = () => this.onDocumentVisibilityChange();
+  private readonly authExpiredHandler = () => this.onAuthSessionExpired();
 
   // Navigation & Subpages
   readonly activePage = signal<MainPage>('dashboard');
@@ -247,11 +285,19 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly risTesting = signal<boolean>(false);
   readonly showVendorApiKey = signal<boolean>(false);
   readonly showRisPassword = signal<boolean>(false);
-  readonly studyInspectorTab = signal<'pdf-and-ris' | 'processing-logs' | 'sha256-instances'>('pdf-and-ris');
+  readonly studyInspectorTab = signal<'viewer' | 'pdf-and-ris' | 'processing-logs' | 'sha256-instances'>('viewer');
   readonly safePdfViewerUrl = signal<SafeResourceUrl | null>(null);
   readonly rawPdfViewerUrl = signal<string>('');
   readonly sendingPdfToRis = signal<boolean>(false);
   readonly sendingDicomToRis = signal<boolean>(false);
+  readonly changePasswordSaving = signal<boolean>(false);
+  readonly changePasswordError = signal<string>('');
+  readonly statTriageRefreshCounter = signal<number>(0);
+  changePasswordForm = {
+    currentPassword: '',
+    newPassword: '',
+    confirmPassword: ''
+  };
   quickAgentNameInput = 'Grok AI Vision Agent';
 
   // Old Study Records & Logs Removal + Frequent Auto-Removal State
@@ -433,6 +479,75 @@ export class AppComponent implements OnInit, OnDestroy {
   );
 
   ngOnInit(): void {
+    if (typeof window !== 'undefined') {
+      window.addEventListener(AUTH_EXPIRED_EVENT, this.authExpiredHandler);
+    }
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.visibilityChangeHandler);
+    }
+
+    // Verify existing HttpOnly cookie or sessionStorage JWT cryptographically via /api/v1/auth/me
+    const sid = this.selectedSiteId();
+    this.http
+      .get<{ authenticated: boolean; user: HubUser; siteId: string; mustChangePassword?: boolean }>(
+        `${this.apiBase}/auth/me?siteId=${sid}`
+      )
+      .subscribe({
+        next: (res) => {
+          if (res && res.authenticated && res.user && res.user.active !== false) {
+            this.currentUser.set(res.user);
+            if (res.siteId) {
+              this.selectedSiteId.set(res.siteId);
+            }
+            if (typeof window !== 'undefined' && window.sessionStorage) {
+              const savedToken = window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY) || '';
+              this.authToken.set(savedToken);
+              try {
+                window.sessionStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(res.user));
+              } catch {}
+            }
+            this.isAuthenticated.set(true);
+            this.refreshAll();
+            this.connectLiveSseStream();
+          } else {
+            this.clearClientSessionState();
+          }
+        },
+        error: () => {
+          this.clearClientSessionState();
+        }
+      });
+  }
+
+  private clearClientSessionState(): void {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      try {
+        window.sessionStorage.removeItem(AUTH_USER_STORAGE_KEY);
+        window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      } catch {}
+    }
+    this.isAuthenticated.set(false);
+    this.authToken.set('');
+  }
+
+  private onAuthSessionExpired(): void {
+    if (!this.isAuthenticated()) return;
+    if (this.sseReconnectTimeout) {
+      clearTimeout(this.sseReconnectTimeout);
+      this.sseReconnectTimeout = null;
+    }
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+    this.liveStreamConnected.set(false);
+    this.clearClientSessionState();
+    this.activeModal.set(null);
+    this.loginError.set('Your session expired or was revoked. Please sign in again.');
+  }
+
+  private loadSites(): void {
     this.http.get<Site[]>(`${this.apiBase}/sites`).subscribe({
       next: (data) => {
         this.sites.set(data);
@@ -442,31 +557,6 @@ export class AppComponent implements OnInit, OnDestroy {
       },
       error: () => {}
     });
-
-    // Restore session within active browser tab if already authenticated
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      try {
-        const savedUserJson = window.sessionStorage.getItem('dicomhub_auth_user');
-        const savedToken = window.sessionStorage.getItem('dicomhub_auth_token');
-        if (savedUserJson && savedToken) {
-          const parsedUser: HubUser = JSON.parse(savedUserJson);
-          if (parsedUser && parsedUser.username && parsedUser.active !== false) {
-            this.currentUser.set(parsedUser);
-            this.authToken.set(savedToken);
-            this.isAuthenticated.set(true);
-          }
-        }
-      } catch {}
-    }
-
-    if (this.isAuthenticated()) {
-      this.refreshAll();
-      this.connectLiveSseStream();
-    }
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this.visibilityChangeHandler);
-    }
   }
 
   fillDefaultAdminLogin(): void {
@@ -558,6 +648,9 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(AUTH_EXPIRED_EVENT, this.authExpiredHandler);
+    }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityChangeHandler);
     }
@@ -589,15 +682,15 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  private authHeaders(): { headers: HttpHeaders } {
-    const u = this.currentUser();
+  private authHeaders(): { headers: HttpHeaders; withCredentials: boolean } {
+    const token = this.authToken();
+    const hdrs: Record<string, string> = {};
+    if (token) {
+      hdrs['Authorization'] = `Bearer ${token}`;
+    }
     return {
-      headers: new HttpHeaders({
-        'X-User-Id': u.id || '',
-        'X-User-Name': u.username || 'admin',
-        'X-User-Role': u.userRole || 'SUPER_USER',
-        'X-Auth-Token': this.authToken() || ''
-      })
+      headers: new HttpHeaders(hdrs),
+      withCredentials: true
     };
   }
 
@@ -624,16 +717,13 @@ export class AppComponent implements OnInit, OnDestroy {
       this.eventSource = null;
     }
     const sid = this.selectedSiteId();
-    const u = this.currentUser();
     try {
       const params = new URLSearchParams({
-        siteId: sid,
-        userId: u.id || '',
-        username: u.username || 'admin',
-        userRole: u.userRole || 'SUPER_USER',
-        authToken: this.authToken() || ''
+        siteId: sid
       });
-      const es = new EventSource(`${this.apiBase}/live/stream?${params.toString()}`);
+      const es = new EventSource(`${this.apiBase}/live/stream?${params.toString()}`, {
+        withCredentials: true
+      });
       this.eventSource = es;
       es.addEventListener('CONNECTED', (evt: MessageEvent) => {
         this.liveStreamConnected.set(true);
@@ -659,6 +749,21 @@ export class AppComponent implements OnInit, OnDestroy {
       es.addEventListener('STUDY_RECEIVING_STATUS_CHANGED', handleLiveEvent);
       es.addEventListener('JOB_OR_RESULT_UPDATED', handleLiveEvent);
       es.addEventListener('ALERT_OR_AUDIT_CREATED', handleLiveEvent);
+      es.addEventListener('STAT_ALERT_RAISED', (evt: MessageEvent) => {
+        this.liveStreamConnected.set(true);
+        this.statTriageRefreshCounter.update((n) => n + 1);
+        try {
+          const item = JSON.parse(evt.data);
+          this.pushToast(
+            'error',
+            `🚨 ${item?.urgencyLevel || 'STAT'} Critical AI Finding`,
+            `${item?.patientName || 'Patient'} (${item?.modality || ''}): ${item?.criticalFindingSummary || 'Immediate review required'}`
+          );
+        } catch {}
+      });
+      es.addEventListener('STAT_ALERT_ACKNOWLEDGED', () => {
+        this.statTriageRefreshCounter.update((n) => n + 1);
+      });
       es.onerror = () => {
         this.liveStreamConnected.set(false);
         if (typeof document !== 'undefined' && document.hidden) {
@@ -947,6 +1052,25 @@ export class AppComponent implements OnInit, OnDestroy {
         });
         break;
 
+      case 'validation':
+        this.http.get<StudyRecord[]>(`${this.apiBase}/studies${q}`).subscribe({
+          next: (data) => this.studies.set(data),
+          error: () => {}
+        });
+        this.http.get<VendorMetricRow[]>(`${this.apiBase}/dashboard/vendor-metrics${q}`).subscribe({
+          next: (data) => this.vendorMetrics.set(data),
+          error: () => {}
+        });
+        break;
+
+      case 'analytics':
+      case 'marketplace':
+        this.http.get<VendorConfig[]>(`${this.apiBase}/vendors${q}`, hdrs).subscribe({
+          next: (data) => this.vendors.set(data),
+          error: () => {}
+        });
+        break;
+
       case 'queue-results':
         this.http.get<VendorDeliveryJob[]>(`${this.apiBase}/jobs${q}`).subscribe({
           next: (data) => this.jobs.set(data),
@@ -1092,6 +1216,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const q = `?siteId=${sid}`;
 
     const hdrs = this.authHeaders();
+    this.loadSites();
     this.refreshLiveTelemetrySilent();
     this.http.get<VendorMetricRow[]>(`${this.apiBase}/dashboard/vendor-metrics${q}`, hdrs).subscribe({
       next: (data) => this.vendorMetrics.set(data),
@@ -2360,28 +2485,115 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   switchActiveUser(user: HubUser): void {
-    this.currentUser.set(user);
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      try {
-        window.sessionStorage.setItem('dicomhub_auth_user', JSON.stringify(user));
-      } catch {}
+    if (user.id && user.id === this.currentUser().id) {
+      this.activeModal.set(null);
+      return;
     }
-    this.activeModal.set(null);
-    this.refreshAll();
-    this.connectLiveSseStream();
-    const hasConfig =
-      user.userRole === 'SUPER_USER' || (user.userRole === 'ADMINISTRATOR' && user.canViewDicomConfig);
+    const targetUsername = user.username || '';
+    this.logout();
+    this.loginForm.username = targetUsername;
+    this.loginError.set('');
     this.pushToast(
-      hasConfig ? 'success' : 'warning',
-      `Active User Switched → ${user.fullName}`,
-      `Role: ${user.userRole} (@${user.username}) · DICOM Configuration Access: ${
-        user.userRole === 'SUPER_USER'
-          ? 'Full (View / Add / Edit / Delete)'
-          : user.userRole === 'ADMINISTRATOR'
-            ? `Granular (V:${user.canViewDicomConfig ? '✓' : '✕'} A:${user.canCreateDicomConfig ? '✓' : '✕'} E:${user.canEditDicomConfig ? '✓' : '✕'} D:${user.canDeleteDicomConfig ? '✓' : '✕'})`
-            : 'NONE (Restricted)'
-      }`
+      'info',
+      `Sign In Required for @${targetUsername}`,
+      'Enterprise JWT Security requires authenticating with account credentials to switch active sessions.'
     );
+  }
+
+  openChangePasswordModal(): void {
+    this.changePasswordForm = { currentPassword: '', newPassword: '', confirmPassword: '' };
+    this.changePasswordError.set('');
+    this.activeModal.set('change-password');
+  }
+
+  submitChangePassword(): void {
+    const { currentPassword, newPassword, confirmPassword } = this.changePasswordForm;
+    if (!currentPassword || !newPassword) {
+      this.changePasswordError.set('Current password and new password are required.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      this.changePasswordError.set('New password must be at least 8 characters long.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      this.changePasswordError.set('New password and confirmation do not match.');
+      return;
+    }
+    this.changePasswordSaving.set(true);
+    this.changePasswordError.set('');
+    const sid = this.selectedSiteId();
+    this.http
+      .post<{ updated: boolean; message: string }>(
+        `${this.apiBase}/auth/change-password?siteId=${sid}`,
+        { currentPassword, newPassword }
+      )
+      .subscribe({
+        next: (res) => {
+          this.changePasswordSaving.set(false);
+          this.activeModal.set(null);
+          this.currentUser.update((u) => ({ ...u, mustChangePassword: false }));
+          this.pushToast('success', 'Password Updated', res?.message || 'BCrypt password hash updated successfully.');
+        },
+        error: (err) => {
+          this.changePasswordSaving.set(false);
+          this.changePasswordError.set(
+            err?.error?.message || err?.error?.detail || 'Current password verification failed.'
+          );
+        }
+      });
+  }
+
+  isUserLocked(u: HubUser): boolean {
+    if (!u || !u.lockedUntil) return false;
+    const lockMs = Date.parse(u.lockedUntil);
+    return !Number.isNaN(lockMs) && lockMs > Date.now();
+  }
+
+  unlockUserAccount(u: HubUser): void {
+    if (!u.id) return;
+    const sid = this.selectedSiteId();
+    this.http.post<HubUser>(`${this.apiBase}/auth/unlock/${u.id}?siteId=${sid}`, {}).subscribe({
+      next: (saved) => {
+        this.pushToast('success', 'Account Unlocked', `Cleared brute-force lockout for @${saved.username}.`);
+        this.refreshPageData('users');
+      },
+      error: (err) => this.handleApiError('Unlock Failed', err)
+    });
+  }
+
+  openStudyUploadModal(): void {
+    this.activeModal.set('study-upload');
+  }
+
+  onStudyUploadCompleted(res: StudyUploadResponse): void {
+    this.pushToast(
+      res.failedFilesCount > 0 ? 'warning' : 'success',
+      'HTTP DICOM Upload Complete',
+      res.message
+    );
+    this.refreshAll();
+  }
+
+  openStudyViewerFromChild(studyId: string): void {
+    this.inspectStudyDetails(studyId, 'viewer');
+  }
+
+  handleChildToast(evt: { type: 'success' | 'error' | 'warning' | 'info'; title: string; message: string }): void {
+    this.pushToast(evt.type, evt.title, evt.message);
+  }
+
+  onStatFindingAcknowledged(item: any): void {
+    this.pushToast(
+      'success',
+      'STAT Critical Finding Acknowledged',
+      `Acknowledged ${item?.urgencyLevel || 'STAT'} finding for ${item?.patientName || 'study'} and recorded audit trail.`
+    );
+    this.refreshAll();
+  }
+
+  onMarketplaceVendorInstalled(): void {
+    this.refreshAll();
   }
 
   openCreateUserModal(): void {
@@ -2541,7 +2753,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   inspectStudyDetails(
     studyId: string,
-    initialTab: 'pdf-and-ris' | 'processing-logs' | 'sha256-instances' = 'pdf-and-ris'
+    initialTab: 'viewer' | 'pdf-and-ris' | 'processing-logs' | 'sha256-instances' = 'viewer'
   ): void {
     const sid = this.selectedSiteId();
     this.studyInspectorTab.set(initialTab);

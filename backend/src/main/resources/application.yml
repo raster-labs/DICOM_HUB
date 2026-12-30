@@ -1,6 +1,10 @@
 spring:
   application:
     name: dicom-hub-backend
+  servlet:
+    multipart:
+      max-file-size: 256MB
+      max-request-size: 512MB
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/dicomhub}
     username: ${SPRING_DATASOURCE_USERNAME:dicomhub}

@@ -4,6 +4,7 @@ import com.kauvery.dicomhub.audit.AuditService;
 import com.kauvery.dicomhub.config.HubProperties;
 import com.kauvery.dicomhub.deid.spi.BurnedInTextInspector;
 import com.kauvery.dicomhub.deid.spi.BurnedInTextInspector.InspectionResult;
+import com.kauvery.dicomhub.deid.spi.BurnedInTextInspector.PixelBoundingBox;
 import com.kauvery.dicomhub.domain.entity.DeidProfile;
 import com.kauvery.dicomhub.domain.entity.InstanceRecord;
 import com.kauvery.dicomhub.domain.entity.PseudonymMapping;
@@ -312,15 +313,23 @@ public class DicomPs315DeidentifierService {
                     dataset = dis.readDataset();
                 }
 
-                // Deep dataset inspection via BurnedInTextInspector pipeline (Rule 10)
+                // Deep dataset inspection via BurnedInTextInspector pipeline (Rule 10 + Feature #11 OCR)
                 boolean burnedInDetected = false;
                 String detectedReason = null;
+                List<PixelBoundingBox> ocrBoxes = new ArrayList<>();
                 for (BurnedInTextInspector inspector : burnedInTextInspectors) {
-                    InspectionResult res = inspector.inspect(instance, dataset);
+                    InspectionResult res = inspector.inspect(instance, dataset, profile);
                     if (!res.safe()) {
                         burnedInDetected = true;
-                        detectedReason = res.riskReason();
-                        break;
+                        if (detectedReason == null) {
+                            detectedReason = res.riskReason();
+                        }
+                        if (res.detectedRegions() != null && !res.detectedRegions().isEmpty()) {
+                            ocrBoxes.addAll(res.detectedRegions());
+                        }
+                        if (!maskPixelMode) {
+                            break;
+                        }
                     }
                 }
 
@@ -339,7 +348,9 @@ public class DicomPs315DeidentifierService {
                                 "{\"reason\":\"" + detectedReason + "\"}");
                         return new DeidentificationOutcome(false, detectedReason, null, null, List.of());
                     } else {
-                        boolean maskedOk = maskBurnedInPixelRegion(dataset, fmi);
+                        boolean maskedOk = !ocrBoxes.isEmpty()
+                                ? maskTargetedPixelRegions(dataset, fmi, ocrBoxes)
+                                : maskBurnedInPixelRegion(dataset, fmi);
                         if (!maskedOk) {
                             String blockReason = "FR-14 Blocked: Burned-in text detected ("
                                     + detectedReason
@@ -786,6 +797,71 @@ public class DicomPs315DeidentifierService {
             if (TagUtils.isPrivateTag(tag) && !allowedTagNumbers.contains(tag)) {
                 item.remove(tag);
             }
+        }
+    }
+
+    /**
+     * Feature #11 Targeted Pixel Redaction: Blacks out ONLY the OCR-detected PHI bounding boxes
+     * (+4px padding) across all frames, preserving clinical upper lung apices / calvarium.
+     */
+    public boolean maskTargetedPixelRegions(Attributes dataset, Attributes fmi, List<PixelBoundingBox> boxes) {
+        if (dataset == null || boxes == null || boxes.isEmpty()) {
+            return maskBurnedInPixelRegion(dataset, fmi);
+        }
+        if (fmi != null) {
+            String tsuid = fmi.getString(Tag.TransferSyntaxUID);
+            if (tsuid != null && !isUncompressedTransferSyntax(tsuid)) {
+                return false;
+            }
+        }
+        Object pixelVal = dataset.getValue(Tag.PixelData);
+        if (pixelVal == null || pixelVal instanceof Fragments) {
+            return false;
+        }
+        try {
+            byte[] rawPixels = dataset.getBytes(Tag.PixelData);
+            if (rawPixels == null || rawPixels.length == 0) {
+                return false;
+            }
+            int rows = dataset.getInt(Tag.Rows, 0);
+            int cols = dataset.getInt(Tag.Columns, 0);
+            if (rows <= 0 || cols <= 0) {
+                return maskBurnedInPixelRegion(dataset, fmi);
+            }
+            byte[] maskedPixels = Arrays.copyOf(rawPixels, rawPixels.length);
+            int frames = Math.max(1, dataset.getInt(Tag.NumberOfFrames, 1));
+            int bitsAllocated = dataset.getInt(Tag.BitsAllocated, 16);
+            int samplesPerPixel = dataset.getInt(Tag.SamplesPerPixel, 1);
+            int bytesPerPixel = Math.max(1, ((bitsAllocated + 7) / 8) * samplesPerPixel);
+            int frameBytes = rows * cols * bytesPerPixel;
+            int pad = 4;
+
+            for (int f = 0; f < frames; f++) {
+                int frameOffset = f * frameBytes;
+                if (frameOffset >= maskedPixels.length) {
+                    break;
+                }
+                for (PixelBoundingBox box : boxes) {
+                    int x1 = Math.max(0, box.x() - pad);
+                    int y1 = Math.max(0, box.y() - pad);
+                    int x2 = Math.min(cols, box.x() + box.width() + pad);
+                    int y2 = Math.min(rows, box.y() + box.height() + pad);
+                    for (int y = y1; y < y2; y++) {
+                        int rowStart = frameOffset + (y * cols + x1) * bytesPerPixel;
+                        int rowEnd = frameOffset + (y * cols + x2) * bytesPerPixel;
+                        if (rowStart >= 0 && rowEnd > rowStart && rowEnd <= maskedPixels.length) {
+                            Arrays.fill(maskedPixels, rowStart, rowEnd, (byte) 0);
+                        }
+                    }
+                }
+            }
+            VR pixelVr = dataset.getVR(Tag.PixelData);
+            dataset.setBytes(Tag.PixelData, pixelVr != null ? pixelVr : VR.OW, maskedPixels);
+            dataset.setString(Tag.BurnedInAnnotation, VR.CS, "NO");
+            dataset.setString(Tag.RecognizableVisualFeatures, VR.CS, "NO");
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 

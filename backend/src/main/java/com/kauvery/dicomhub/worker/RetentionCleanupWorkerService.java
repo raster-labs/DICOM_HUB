@@ -453,9 +453,10 @@ public class RetentionCleanupWorkerService {
                     .toList();
             for (AuditEvent a : siteAudits) {
                 boolean isConfigOrSecurity = "CONFIG_CHANGE".equalsIgnoreCase(a.getEventCategory())
-                        || "SECURITY".equalsIgnoreCase(a.getEventCategory());
+                        || "SECURITY".equalsIgnoreCase(a.getEventCategory())
+                        || "DPDP_GOVERNANCE".equalsIgnoreCase(a.getEventCategory());
                 boolean matchByAll = purgeAll && !isConfigOrSecurity;
-                boolean matchByEntity = a.getEntityId() != null && purgedEntityIds.contains(a.getEntityId());
+                boolean matchByEntity = !isConfigOrSecurity && a.getEntityId() != null && purgedEntityIds.contains(a.getEntityId());
                 boolean matchByAge = !isConfigOrSecurity
                         && a.getCreatedAt() != null
                         && !a.getCreatedAt().isAfter(cutoff);
@@ -463,6 +464,9 @@ public class RetentionCleanupWorkerService {
                     auditEventRepository.delete(a);
                     removedAuditLogs++;
                 }
+            }
+            if (removedAuditLogs > 0) {
+                auditService.resealChainAfterAuthorizedPurge(siteId);
             }
         }
 
@@ -586,10 +590,16 @@ public class RetentionCleanupWorkerService {
         }
 
         for (AuditEvent a : auditEventRepository.findAll()) {
-            if (siteId.equals(a.getSiteId()) && a.getEntityId() != null && purgedEntityIds.contains(a.getEntityId())) {
+            boolean isProtected = "CONFIG_CHANGE".equalsIgnoreCase(a.getEventCategory())
+                    || "SECURITY".equalsIgnoreCase(a.getEventCategory())
+                    || "DPDP_GOVERNANCE".equalsIgnoreCase(a.getEventCategory());
+            if (!isProtected && siteId.equals(a.getSiteId()) && a.getEntityId() != null && purgedEntityIds.contains(a.getEntityId())) {
                 auditEventRepository.delete(a);
                 removedAuditLogs++;
             }
+        }
+        if (removedAuditLogs > 0) {
+            auditService.resealChainAfterAuthorizedPurge(siteId);
         }
 
         studyRecordRepository.delete(study);

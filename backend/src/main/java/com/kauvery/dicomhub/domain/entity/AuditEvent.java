@@ -43,6 +43,12 @@ public class AuditEvent {
     @Column(name = "changed_setting")
     private String changedSetting;
 
+    @Column(name = "prev_event_hash", length = 64)
+    private String prevEventHash;
+
+    @Column(name = "event_hash", length = 64)
+    private String eventHash;
+
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -68,6 +74,10 @@ public class AuditEvent {
     public void setDetailsJson(String detailsJson) { this.detailsJson = detailsJson; }
     public String getChangedSetting() { return changedSetting; }
     public void setChangedSetting(String changedSetting) { this.changedSetting = changedSetting; }
+    public String getPrevEventHash() { return prevEventHash; }
+    public void setPrevEventHash(String prevEventHash) { this.prevEventHash = prevEventHash; }
+    public String getEventHash() { return eventHash; }
+    public void setEventHash(String eventHash) { this.eventHash = eventHash; }
     public OffsetDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(OffsetDateTime createdAt) { this.createdAt = createdAt; }
 }

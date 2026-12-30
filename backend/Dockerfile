@@ -12,7 +12,7 @@ FROM eclipse-temurin:21-jre
 LABEL org.opencontainers.image.source="https://github.com/raster-labs/DICOM_HUB"
 LABEL org.opencontainers.image.description="Raster - DICOM Integration HUB Backend (API, DICOM Storage SCP & Workers)"
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends curl tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/dicomhub/storage/original-repo \
                 /var/dicomhub/storage/working-copies \
                 /var/dicomhub/storage/ai-results \

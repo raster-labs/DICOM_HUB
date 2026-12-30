@@ -1,7 +1,9 @@
 package com.kauvery.dicomhub.vendor;
 
 import com.kauvery.dicomhub.config.HubProperties;
+import com.kauvery.dicomhub.dicom.DicomTlsContextHelper;
 import com.kauvery.dicomhub.domain.entity.VendorConfig;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.kauvery.dicomhub.domain.entity.VendorDeliveryJob;
 import com.kauvery.dicomhub.vendor.spi.VendorConnector;
 import com.kauvery.dicomhub.vendor.spi.VendorUploadReceipt;
@@ -64,6 +66,9 @@ public class DicomCStoreVendorConnector implements VendorConnector {
     );
 
     private final HubProperties hubProperties;
+
+    @Autowired(required = false)
+    private DicomTlsContextHelper tlsContextHelper;
 
     public DicomCStoreVendorConnector(HubProperties hubProperties) {
         this.hubProperties = hubProperties;
@@ -152,6 +157,7 @@ public class DicomCStoreVendorConnector implements VendorConnector {
                 && !isSimulatedOrPlaceholderHost(host)
                 && isTcpEndpointReachable(host, port, TCP_CONNECT_TIMEOUT_MS)) {
             return performRealCStore(
+                    vendor,
                     callingAe,
                     calledAe,
                     host,
@@ -250,6 +256,7 @@ public class DicomCStoreVendorConnector implements VendorConnector {
     }
 
     private VendorUploadReceipt performRealCStore(
+            VendorConfig vendor,
             String callingAe,
             String calledAe,
             String host,
@@ -301,6 +308,21 @@ public class DicomCStoreVendorConnector implements VendorConnector {
 
             Connection remoteConn = new Connection(null, host, port);
             remoteConn.setConnectTimeout(TCP_CONNECT_TIMEOUT_MS);
+
+            // Feature #12: Enable outbound DICOM TLS 1.2/1.3 when configured on target VendorConfig
+            if (vendor != null && vendor.isTlsEnabled() && tlsContextHelper != null) {
+                tlsContextHelper.configureDeviceAndConnectionTls(
+                        scuDevice,
+                        localConn,
+                        vendor.getMtlsKeystorePath(),
+                        vendor.getMtlsKeystorePasswordEnc(),
+                        vendor.getMtlsTruststorePath(),
+                        vendor.getMtlsKeystorePasswordEnc(),
+                        null,
+                        false);
+                remoteConn.setTlsProtocols(DicomTlsContextHelper.DEFAULT_TLS_PROTOCOLS);
+                remoteConn.setTlsCipherSuites(DicomTlsContextHelper.DEFAULT_TLS_CIPHERS);
+            }
 
             AAssociateRQ rq = new AAssociateRQ();
             rq.setCallingAET(callingAe);

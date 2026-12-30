@@ -860,7 +860,8 @@ class GrokAiXrayAndRisUploadReportIntegrationTest {
                 siteId,
                 new CommandCentreController.AuthLoginRequestDto("admin", "admin", siteId));
         assertThat(loginRes.authenticated()).isTrue();
-        assertThat(loginRes.token()).startsWith("DHUB-AUTH-");
+        assertThat(loginRes.token()).isNotBlank();
+        assertThat(loginRes.token().split("\\.")).hasSize(3);
         assertThat(loginRes.user()).isNotNull();
         assertThat(loginRes.user().getUsername()).isEqualToIgnoringCase("admin");
         assertThat(loginRes.user().getUserRole()).isEqualTo("SUPER_USER");

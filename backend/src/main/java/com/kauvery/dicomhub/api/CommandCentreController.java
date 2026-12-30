@@ -62,6 +62,9 @@ import com.kauvery.dicomhub.report.RisTeleradUploadReportService.UploadReportSer
 import com.kauvery.dicomhub.routing.RoutingEngineService;
 import com.kauvery.dicomhub.routing.RoutingEngineService.RuleTestSandboxResultDto;
 import com.kauvery.dicomhub.security.PseudonymCryptoService;
+import com.kauvery.dicomhub.security.auth.HubUserPrincipal;
+import com.kauvery.dicomhub.security.auth.JwtTokenService;
+import com.kauvery.dicomhub.security.auth.PasswordMigrationRunner;
 import com.kauvery.dicomhub.vendor.DicomCStoreVendorConnector;
 import com.kauvery.dicomhub.vendor.DicomCStoreVendorConnector.CEchoDiagnosticResult;
 import com.kauvery.dicomhub.vendor.DicomXrayToPngConverter;
@@ -71,6 +74,7 @@ import com.kauvery.dicomhub.worker.RetentionCleanupWorkerService.CleanupExecutio
 import com.kauvery.dicomhub.worker.RetentionCleanupWorkerService.RecordPurgeResultDto;
 import com.kauvery.dicomhub.worker.RetentionCleanupWorkerService.RetentionDashboardSummaryDto;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
@@ -99,8 +103,11 @@ import org.dcm4che3.data.UID;
 import org.dcm4che3.data.VR;
 import org.dcm4che3.io.DicomInputStream;
 import org.dcm4che3.util.UIDUtils;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -120,7 +127,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @RestController
 @RequestMapping("/api/v1")
-@CrossOrigin(origins = "*")
+@CrossOrigin(originPatterns = "*", allowCredentials = "true")
 public class CommandCentreController {
 
     private final HubProperties hubProperties;
@@ -160,6 +167,8 @@ public class CommandCentreController {
     private final RisTeleradUploadReportService risUploadService;
     private final ClinicalPdfReportGenerator clinicalPdfReportGenerator;
     private final DicomXrayToPngConverter xrayToPngConverter;
+    private final JwtTokenService jwtTokenService;
+    private final PasswordMigrationRunner passwordMigrationRunner;
 
     private final ThreadLocal<HubUser> testActingUserHolder = new ThreadLocal<>();
 
@@ -200,7 +209,9 @@ public class CommandCentreController {
             RisUploadedReportRepository risUploadedReportRepository,
             RisTeleradUploadReportService risUploadService,
             ClinicalPdfReportGenerator clinicalPdfReportGenerator,
-            DicomXrayToPngConverter xrayToPngConverter) {
+            DicomXrayToPngConverter xrayToPngConverter,
+            JwtTokenService jwtTokenService,
+            PasswordMigrationRunner passwordMigrationRunner) {
         this.hubProperties = hubProperties;
         this.siteRepository = siteRepository;
         this.dicomSourceRepository = dicomSourceRepository;
@@ -238,6 +249,8 @@ public class CommandCentreController {
         this.risUploadService = risUploadService;
         this.clinicalPdfReportGenerator = clinicalPdfReportGenerator;
         this.xrayToPngConverter = xrayToPngConverter;
+        this.jwtTokenService = jwtTokenService;
+        this.passwordMigrationRunner = passwordMigrationRunner;
     }
 
     public record DashboardOverviewDto(
@@ -359,72 +372,23 @@ public class CommandCentreController {
         if (testUser != null) {
             return testUser;
         }
-        RequestAttributes attrs = RequestContextHolder.getRequestAttributes();
-        if (attrs instanceof ServletRequestAttributes servletAttrs) {
-            HttpServletRequest req = servletAttrs.getRequest();
-            String userIdHeader = req.getHeader("X-User-Id");
-            if (userIdHeader == null || userIdHeader.isBlank()) {
-                userIdHeader = req.getParameter("userId");
-            }
-            String usernameHeader = req.getHeader("X-User-Name");
-            if (usernameHeader == null || usernameHeader.isBlank()) {
-                usernameHeader = req.getParameter("username");
-            }
-            String roleHeader = req.getHeader("X-User-Role");
-            if (roleHeader == null || roleHeader.isBlank()) {
-                roleHeader = req.getParameter("userRole");
-            }
-
-            if (userIdHeader != null && !userIdHeader.isBlank()) {
-                try {
-                    UUID uid = UUID.fromString(userIdHeader.trim());
-                    Optional<HubUser> found = hubUserRepository.findById(uid)
-                            .filter(u -> siteId.equals(u.getSiteId()));
-                    if (found.isPresent()) {
-                        return found.get();
-                    }
-                } catch (IllegalArgumentException ignored) {
-                }
-            }
-            if (usernameHeader != null && !usernameHeader.isBlank()) {
-                Optional<HubUser> bySiteAndName = hubUserRepository
-                        .findFirstBySiteIdAndUsernameIgnoreCase(siteId, usernameHeader.trim());
-                if (bySiteAndName.isPresent()) {
-                    return bySiteAndName.get();
-                }
-            }
-            if (roleHeader != null && !roleHeader.isBlank()) {
-                String normRole = roleHeader.trim().toUpperCase(Locale.ROOT);
-                Optional<HubUser> existingForSiteWithRole = hubUserRepository.findBySiteIdOrderByCreatedAtAsc(siteId)
-                        .stream()
-                        .filter(u -> u.isActive() && normRole.equalsIgnoreCase(u.getUserRole()))
-                        .findFirst();
-                if (existingForSiteWithRole.isPresent() && (usernameHeader == null || usernameHeader.isBlank())) {
-                    return existingForSiteWithRole.get();
-                }
-                HubUser synthetic = new HubUser();
-                synthetic.setId(UUID.randomUUID());
-                synthetic.setSiteId(siteId);
-                synthetic.setUsername(usernameHeader != null && !usernameHeader.isBlank()
-                        ? usernameHeader.trim()
-                        : normRole.toLowerCase(Locale.ROOT) + ".user");
-                synthetic.setFullName(synthetic.getUsername());
-                synthetic.setEmail(synthetic.getUsername() + "@kauveryhospital.com");
-                synthetic.setUserRole(normRole);
-                boolean isSuper = "SUPER_USER".equals(normRole);
-                boolean isAdmin = "ADMINISTRATOR".equals(normRole)
-                        || "SYSTEM_ADMIN".equals(normRole)
-                        || "PACS_IT_ADMIN".equals(normRole);
-                synthetic.setCanViewDicomConfig(isSuper || isAdmin);
-                synthetic.setCanCreateDicomConfig(isSuper || isAdmin);
-                synthetic.setCanEditDicomConfig(isSuper || isAdmin);
-                synthetic.setCanDeleteDicomConfig(isSuper || isAdmin);
-                synthetic.setCanManageUsers(isSuper || isAdmin);
-                synthetic.setActive(true);
-                return synthetic;
-            }
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null
+                && authentication.isAuthenticated()
+                && authentication.getPrincipal() instanceof HubUserPrincipal principal) {
+            return principal.getUser();
         }
-        // Default fallback when invoked internally or without headers: site's SUPER_USER (super.admin or admin)
+        RequestAttributes attrs = RequestContextHolder.getRequestAttributes();
+        if (attrs instanceof ServletRequestAttributes servletAttrs
+                && Boolean.TRUE.equals(servletAttrs.getRequest().getAttribute(
+                        com.kauvery.dicomhub.security.auth.JwtAuthenticationFilter.FILTER_EXECUTED_ATTR))) {
+            // Fail-closed for all HTTP requests entering the servlet/security filter chain:
+            // never trust spoofable X-User-Role / X-User-Id headers and never fall back to SUPER_USER.
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Authentication required. Please sign in with a valid JWT session.");
+        }
+        // Direct in-JVM invocation (internal workers / direct Spring Boot service-level unit tests without HTTP context)
         return hubUserRepository.findFirstBySiteIdAndUsernameIgnoreCase(siteId, "super.admin")
                 .or(() -> hubUserRepository.findFirstBySiteIdAndUsernameIgnoreCase(siteId, "admin"))
                 .or(() -> hubUserRepository.findBySiteIdOrderByCreatedAtAsc(siteId).stream()
@@ -440,8 +404,12 @@ public class CommandCentreController {
         Optional<HubUser> existingOpt = hubUserRepository.findFirstBySiteIdAndUsernameIgnoreCase(sid, "admin");
         if (existingOpt.isPresent()) {
             HubUser existing = existingOpt.get();
-            if (existing.getPassword() == null || existing.getPassword().isBlank()) {
-                existing.setPassword("admin");
+            if (passwordMigrationRunner.needsMigration(existing)) {
+                passwordMigrationRunner.setNewPassword(existing,
+                        (existing.getPassword() != null && !existing.getPassword().isBlank()
+                                && !PasswordMigrationRunner.HASHED_SENTINEL.equals(existing.getPassword()))
+                                ? existing.getPassword()
+                                : "admin");
                 existing = hubUserRepository.save(existing);
             }
             return existing;
@@ -450,7 +418,7 @@ public class CommandCentreController {
         admin.setId(UUID.nameUUIDFromBytes(("admin@" + sid).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         admin.setSiteId(sid);
         admin.setUsername("admin");
-        admin.setPassword("admin");
+        passwordMigrationRunner.setNewPassword(admin, "admin");
         admin.setFullName("System Administrator (admin)");
         admin.setEmail("admin@kauveryhospital.com");
         admin.setDepartment("Radiology & Clinical AI Operations");
@@ -5260,20 +5228,36 @@ public class CommandCentreController {
                     "{\"reason\":\"Unknown username\",\"username\":\"" + trimmedUsername + "\"}");
             throw new ResponseStatusException(
                     HttpStatus.UNAUTHORIZED,
-                    "Invalid username or password. Use admin / admin to sign in.");
+                    "Invalid username or password.");
         }
 
         HubUser user = userOpt.get();
-        String expectedPassword = (user.getPassword() != null && !user.getPassword().isBlank())
-                ? user.getPassword()
-                : "admin";
 
-        if (!expectedPassword.equals(req.password())) {
+        // Brute-force lockout check
+        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(OffsetDateTime.now())) {
+            auditService.recordWithSetting(
+                    sid, user.getUsername(), user.getUserRole(), "SECURITY",
+                    "USER_LOGIN_BLOCKED_LOCKED", "HubUser", user.getId().toString(),
+                    "BLOCKED", "Account temporarily locked after failed attempts",
+                    "{\"lockedUntil\":\"" + user.getLockedUntil() + "\"}");
+            throw new ResponseStatusException(
+                    HttpStatus.LOCKED,
+                    "Account '" + user.getUsername() + "' is temporarily locked due to repeated failed logins. Try again later or contact an administrator.");
+        }
+
+        if (!passwordMigrationRunner.matchesPassword(user, req.password())) {
+            int nextAttempts = user.getFailedLoginAttempts() + 1;
+            user.setFailedLoginAttempts(nextAttempts);
+            if (nextAttempts >= 5) {
+                user.setLockedUntil(OffsetDateTime.now().plusMinutes(15));
+            }
+            hubUserRepository.save(user);
             auditService.recordWithSetting(
                     sid, user.getUsername(), user.getUserRole(), "SECURITY",
                     "USER_LOGIN_FAILED", "HubUser", user.getId().toString(),
                     "BLOCKED", "Mandatory Application Login",
-                    "{\"reason\":\"Invalid password\",\"username\":\"" + user.getUsername() + "\"}");
+                    "{\"reason\":\"Invalid password\",\"username\":\"" + user.getUsername()
+                            + "\",\"failedAttempts\":" + nextAttempts + "}");
             throw new ResponseStatusException(
                     HttpStatus.UNAUTHORIZED,
                     "Invalid username or password.");
@@ -5290,20 +5274,28 @@ public class CommandCentreController {
                     "User account '" + user.getUsername() + "' is disabled. Contact the administrator.");
         }
 
+        user.setFailedLoginAttempts(0);
+        user.setLockedUntil(null);
         user.setLastLoginAt(OffsetDateTime.now());
         user = hubUserRepository.save(user);
-        String token = "DHUB-AUTH-" + user.getId() + "-" + System.currentTimeMillis();
+        String jwtToken = jwtTokenService.generateToken(user);
+
+        RequestAttributes reqAttrs = RequestContextHolder.getRequestAttributes();
+        if (reqAttrs instanceof ServletRequestAttributes servletAttrs && servletAttrs.getResponse() != null) {
+            HttpServletResponse httpRes = servletAttrs.getResponse();
+            httpRes.addHeader(HttpHeaders.SET_COOKIE, jwtTokenService.buildSessionCookie(jwtToken).toString());
+        }
 
         auditService.recordWithSetting(
                 sid, user.getUsername(), user.getUserRole(), "SECURITY",
                 "USER_LOGIN_SUCCESS", "HubUser", user.getId().toString(),
-                "SUCCESS", "Mandatory Application Login (@" + user.getUsername() + ")",
+                "SUCCESS", "Signed JWT Login (@" + user.getUsername() + ")",
                 "{\"username\":\"" + user.getUsername()
-                        + "\",\"role\":\"" + user.getUserRole() + "\"}");
+                        + "\",\"role\":\"" + user.getUserRole() + "\",\"authMode\":\"JWT_BCRYPT\"}");
 
         return new AuthLoginResponseDto(
                 true,
-                token,
+                jwtToken,
                 "Authenticated as " + user.getFullName() + " (@" + user.getUsername() + ")",
                 user,
                 user.getSiteId());
@@ -5313,12 +5305,22 @@ public class CommandCentreController {
     public Map<String, Object> logout(@RequestParam(required = false) UUID siteId) {
         UUID sid = resolveSiteId(siteId);
         HubUser user = resolveActingUser(sid);
+        RequestAttributes reqAttrs = RequestContextHolder.getRequestAttributes();
+        if (reqAttrs instanceof ServletRequestAttributes servletAttrs) {
+            jwtTokenService.extractTokenFromRequest(servletAttrs.getRequest())
+                    .ifPresent(token -> jwtTokenService.revokeToken(token, sid, user.getUsername()));
+            if (servletAttrs.getResponse() != null) {
+                servletAttrs.getResponse().addHeader(
+                        HttpHeaders.SET_COOKIE,
+                        jwtTokenService.buildLogoutClearCookie().toString());
+            }
+        }
         auditService.recordWithSetting(
                 sid, user.getUsername(), user.getUserRole(), "SECURITY",
                 "USER_LOGOUT", "HubUser", user.getId().toString(),
-                "SUCCESS", "Application Logout (@" + user.getUsername() + ")",
+                "SUCCESS", "Application Logout & JWT Revoked (@" + user.getUsername() + ")",
                 "{\"username\":\"" + user.getUsername() + "\"}");
-        return Map.of("authenticated", false, "message", "Logged out successfully");
+        return Map.of("authenticated", false, "message", "Logged out successfully and session token revoked.");
     }
 
     @GetMapping("/users")
@@ -5348,9 +5350,11 @@ public class CommandCentreController {
             newUser.setId(UUID.randomUUID());
         }
         newUser.setSiteId(sid);
-        if (newUser.getPassword() == null || newUser.getPassword().isBlank()) {
-            newUser.setPassword("admin");
-        }
+        String rawInitialPassword = (newUser.getPassword() != null && !newUser.getPassword().isBlank()
+                && !PasswordMigrationRunner.HASHED_SENTINEL.equals(newUser.getPassword()))
+                ? newUser.getPassword().trim()
+                : "admin";
+        passwordMigrationRunner.setNewPassword(newUser, rawInitialPassword);
         normalizeUserRoleAndPermissions(newUser);
         newUser.setLastLoginAt(OffsetDateTime.now());
         newUser.setCreatedAt(OffsetDateTime.now());
@@ -5388,8 +5392,9 @@ public class CommandCentreController {
         if (updated.getUsername() != null && !updated.getUsername().isBlank()) {
             existing.setUsername(updated.getUsername().trim());
         }
-        if (updated.getPassword() != null && !updated.getPassword().isBlank()) {
-            existing.setPassword(updated.getPassword().trim());
+        if (updated.getPassword() != null && !updated.getPassword().isBlank()
+                && !PasswordMigrationRunner.HASHED_SENTINEL.equals(updated.getPassword())) {
+            passwordMigrationRunner.setNewPassword(existing, updated.getPassword().trim());
         }
         if (updated.getFullName() != null && !updated.getFullName().isBlank()) {
             existing.setFullName(updated.getFullName().trim());
@@ -6280,6 +6285,7 @@ public class CommandCentreController {
         auditEventRepository.findAll().stream()
                 .filter(a -> !primarySiteId.equals(a.getSiteId()))
                 .forEach(auditEventRepository::delete);
+        auditService.resealChainAfterAuthorizedPurge(primarySiteId);
         siteRepository.findAll().stream()
                 .filter(s -> !primarySiteId.equals(s.getId()))
                 .forEach(siteRepository::delete);

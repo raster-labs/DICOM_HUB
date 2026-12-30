@@ -100,6 +100,42 @@ public class VendorConfig {
     @Column(name = "config_version", nullable = false)
     private int configVersion = 1;
 
+    @Column(name = "oauth2_token_url")
+    private String oauth2TokenUrl;
+
+    @Column(name = "oauth2_client_id")
+    private String oauth2ClientId;
+
+    @Column(name = "oauth2_client_secret_enc")
+    private String oauth2ClientSecretEnc;
+
+    @Column(name = "oauth2_scope")
+    private String oauth2Scope;
+
+    @Column(name = "mtls_keystore_path")
+    private String mtlsKeystorePath;
+
+    @Column(name = "mtls_keystore_password_enc")
+    private String mtlsKeystorePasswordEnc;
+
+    @Column(name = "mtls_truststore_path")
+    private String mtlsTruststorePath;
+
+    @Column(name = "result_polling_enabled", nullable = false)
+    private boolean resultPollingEnabled = false;
+
+    @Column(name = "result_poll_url")
+    private String resultPollUrl;
+
+    @Column(name = "result_poll_interval_seconds", nullable = false)
+    private int resultPollIntervalSeconds = 30;
+
+    @Column(name = "webhook_hmac_secret_enc")
+    private String webhookHmacSecretEnc;
+
+    @Column(name = "tls_enabled", nullable = false)
+    private boolean tlsEnabled = false;
+
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -178,6 +214,30 @@ public class VendorConfig {
     public void setActive(boolean active) { this.active = active; }
     public int getConfigVersion() { return configVersion; }
     public void setConfigVersion(int configVersion) { this.configVersion = configVersion; }
+    public String getOauth2TokenUrl() { return oauth2TokenUrl; }
+    public void setOauth2TokenUrl(String oauth2TokenUrl) { this.oauth2TokenUrl = oauth2TokenUrl; }
+    public String getOauth2ClientId() { return oauth2ClientId; }
+    public void setOauth2ClientId(String oauth2ClientId) { this.oauth2ClientId = oauth2ClientId; }
+    public String getOauth2ClientSecretEnc() { return oauth2ClientSecretEnc; }
+    public void setOauth2ClientSecretEnc(String oauth2ClientSecretEnc) { this.oauth2ClientSecretEnc = oauth2ClientSecretEnc; }
+    public String getOauth2Scope() { return oauth2Scope; }
+    public void setOauth2Scope(String oauth2Scope) { this.oauth2Scope = oauth2Scope; }
+    public String getMtlsKeystorePath() { return mtlsKeystorePath; }
+    public void setMtlsKeystorePath(String mtlsKeystorePath) { this.mtlsKeystorePath = mtlsKeystorePath; }
+    public String getMtlsKeystorePasswordEnc() { return mtlsKeystorePasswordEnc; }
+    public void setMtlsKeystorePasswordEnc(String mtlsKeystorePasswordEnc) { this.mtlsKeystorePasswordEnc = mtlsKeystorePasswordEnc; }
+    public String getMtlsTruststorePath() { return mtlsTruststorePath; }
+    public void setMtlsTruststorePath(String mtlsTruststorePath) { this.mtlsTruststorePath = mtlsTruststorePath; }
+    public boolean isResultPollingEnabled() { return resultPollingEnabled; }
+    public void setResultPollingEnabled(boolean resultPollingEnabled) { this.resultPollingEnabled = resultPollingEnabled; }
+    public String getResultPollUrl() { return resultPollUrl; }
+    public void setResultPollUrl(String resultPollUrl) { this.resultPollUrl = resultPollUrl; }
+    public int getResultPollIntervalSeconds() { return resultPollIntervalSeconds; }
+    public void setResultPollIntervalSeconds(int resultPollIntervalSeconds) { this.resultPollIntervalSeconds = resultPollIntervalSeconds; }
+    public String getWebhookHmacSecretEnc() { return webhookHmacSecretEnc; }
+    public void setWebhookHmacSecretEnc(String webhookHmacSecretEnc) { this.webhookHmacSecretEnc = webhookHmacSecretEnc; }
+    public boolean isTlsEnabled() { return tlsEnabled; }
+    public void setTlsEnabled(boolean tlsEnabled) { this.tlsEnabled = tlsEnabled; }
     public OffsetDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(OffsetDateTime createdAt) { this.createdAt = createdAt; }
 }

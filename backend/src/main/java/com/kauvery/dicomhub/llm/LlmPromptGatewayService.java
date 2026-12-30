@@ -9,18 +9,21 @@ import com.kauvery.dicomhub.domain.repository.LlmApprovedModelRepository;
 import com.kauvery.dicomhub.domain.repository.LlmPromptTemplateRepository;
 import com.kauvery.dicomhub.llm.spi.LlmConnectorSpi;
 import com.kauvery.dicomhub.llm.spi.SliceWindowConverter;
+import com.kauvery.dicomhub.vendor.VendorHttpAuthFactory;
 import com.kauvery.dicomhub.vendor.spi.VendorConnector;
 import com.kauvery.dicomhub.vendor.spi.VendorUploadReceipt;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 
 /**
- * Phase 2 Multimodal LLM Prompt Builder, Zero-PII Sanitizer, and Reply Validator
- * enforcing BRD Section 6.8 (FR-38 to FR-45) and Acceptance Criterion AC-9.
+ * Feature #9: Phase 2 Multi-Provider Multimodal LLM Gateway, Zero-PII Sanitizer, and Reply Validator
+ * enforcing BRD Section 6.8 (FR-38 to FR-45) and Acceptance Criterion AC-9 across
+ * OpenAI-compatible (xAI Grok, Azure OpenAI, Ollama/vLLM) and Google Gemini Vision adapters.
  */
 @Service
 public class LlmPromptGatewayService implements LlmConnectorSpi, VendorConnector {
@@ -32,16 +35,25 @@ public class LlmPromptGatewayService implements LlmConnectorSpi, VendorConnector
     private final LlmApprovedModelRepository modelRepository;
     private final LlmPromptTemplateRepository templateRepository;
     private final SliceWindowConverter sliceWindowConverter;
+    private final OpenAiCompatibleVisionAdapter openAiAdapter;
+    private final GeminiVisionAdapter geminiAdapter;
+    private final VendorHttpAuthFactory authFactory;
     private final AuditService auditService;
 
     public LlmPromptGatewayService(
             LlmApprovedModelRepository modelRepository,
             LlmPromptTemplateRepository templateRepository,
             SliceWindowConverter sliceWindowConverter,
+            OpenAiCompatibleVisionAdapter openAiAdapter,
+            GeminiVisionAdapter geminiAdapter,
+            VendorHttpAuthFactory authFactory,
             AuditService auditService) {
         this.modelRepository = modelRepository;
         this.templateRepository = templateRepository;
         this.sliceWindowConverter = sliceWindowConverter;
+        this.openAiAdapter = openAiAdapter;
+        this.geminiAdapter = geminiAdapter;
+        this.authFactory = authFactory;
         this.auditService = auditService;
     }
 
@@ -57,10 +69,6 @@ public class LlmPromptGatewayService implements LlmConnectorSpi, VendorConnector
         return "LLM_MULTIMODAL";
     }
 
-    /**
-     * Builds a clinical prompt from a versioned LlmPromptTemplate and verifies AC-9:
-     * zero direct patient identifiers in the prompt.
-     */
     public PromptBuildAndValidateResult buildAndValidatePrompt(
             UUID siteId,
             LlmApprovedModel model,
@@ -79,7 +87,6 @@ public class LlmPromptGatewayService implements LlmConnectorSpi, VendorConnector
             rendered = rendered.replace("{{" + entry.getKey() + "}}", entry.getValue() == null ? "" : entry.getValue());
         }
 
-        // AC-9 check 1: verify no forbidden real identifier appears anywhere in the rendered prompt
         if (forbiddenRealIdentifiers != null) {
             for (String realId : forbiddenRealIdentifiers) {
                 if (realId != null && !realId.isBlank() && rendered.toLowerCase().contains(realId.toLowerCase())) {
@@ -94,7 +101,6 @@ public class LlmPromptGatewayService implements LlmConnectorSpi, VendorConnector
             }
         }
 
-        // AC-9 check 2: heuristic pattern check for PHI tokens
         if (FORBIDDEN_PHI_PATTERN.matcher(rendered).find()) {
             return new PromptBuildAndValidateResult(
                     false, null, null,
@@ -105,10 +111,6 @@ public class LlmPromptGatewayService implements LlmConnectorSpi, VendorConnector
         return new PromptBuildAndValidateResult(true, rendered, label, null);
     }
 
-    /**
-     * Validates an LLM JSON reply against AC-9 & FR-41:
-     * rejects malformed JSON, missing required 'findings' key, or identifier-bearing replies.
-     */
     public LlmInferenceResponse validateLlmReply(
             UUID siteId,
             LlmApprovedModel model,
@@ -157,10 +159,75 @@ public class LlmPromptGatewayService implements LlmConnectorSpi, VendorConnector
             LlmPromptTemplate template,
             String sanitizedPromptText,
             List<Path> windowedSliceImages) {
+        return invokeMultimodalDraftAssist(approvedModel, template, sanitizedPromptText, windowedSliceImages, List.of());
+    }
+
+    public LlmInferenceResponse invokeMultimodalDraftAssist(
+            LlmApprovedModel approvedModel,
+            LlmPromptTemplate template,
+            String sanitizedPromptText,
+            List<Path> windowedSliceImages,
+            List<String> forbiddenRealIdentifiers) {
+
+        if (approvedModel == null || !approvedModel.isActive()
+                || !approvedModel.isApprovedByRadiology() || !approvedModel.isApprovedByLegal()) {
+            return new LlmInferenceResponse(
+                    false,
+                    approvedModel != null ? approvedModel.getModelIdentifier() : "UNKNOWN",
+                    approvedModel != null ? approvedModel.getPinnedVersion() : "",
+                    null,
+                    "FR-38 Blocked: LLM model requires Radiology & Legal approval and active status before inference");
+        }
+
+        if (sanitizedPromptText == null || sanitizedPromptText.isBlank()) {
+            return new LlmInferenceResponse(
+                    false, approvedModel.getModelIdentifier(), approvedModel.getPinnedVersion(),
+                    null, "AC-9 Blocked: Prompt text cannot be empty");
+        }
+        if (FORBIDDEN_PHI_PATTERN.matcher(sanitizedPromptText).find()) {
+            return new LlmInferenceResponse(
+                    false, approvedModel.getModelIdentifier(), approvedModel.getPinnedVersion(),
+                    null, "AC-9 Blocked: Forbidden PHI pattern detected in outbound LLM prompt");
+        }
+        if (forbiddenRealIdentifiers != null) {
+            for (String id : forbiddenRealIdentifiers) {
+                if (id != null && !id.isBlank() && sanitizedPromptText.toLowerCase(Locale.ROOT).contains(id.toLowerCase(Locale.ROOT))) {
+                    return new LlmInferenceResponse(
+                            false, approvedModel.getModelIdentifier(), approvedModel.getPinnedVersion(),
+                            null, "AC-9 Blocked: Real patient identifier leaked into outbound LLM prompt");
+                }
+            }
+        }
+
+        String endpoint = approvedModel.getApiEndpointUrl();
+        if (endpoint != null && !authFactory.isSimulatedPlaceholderUrl(endpoint)) {
+            try {
+                String providerType = approvedModel.getProviderType() != null
+                        ? approvedModel.getProviderType().trim().toUpperCase(Locale.ROOT)
+                        : "OPENAI_COMPATIBLE";
+                String rawReply;
+                if ("GEMINI_VISION".equals(providerType)
+                        || (approvedModel.getProviderName() != null
+                                && approvedModel.getProviderName().toLowerCase(Locale.ROOT).contains("gemini"))) {
+                    rawReply = geminiAdapter.invokeGeminiVision(approvedModel, sanitizedPromptText, windowedSliceImages);
+                } else {
+                    rawReply = openAiAdapter.invokeVisionChat(approvedModel, sanitizedPromptText, windowedSliceImages);
+                }
+                return validateLlmReply(approvedModel.getSiteId(), approvedModel, rawReply, forbiddenRealIdentifiers);
+            } catch (Exception ex) {
+                return new LlmInferenceResponse(
+                        false,
+                        approvedModel.getModelIdentifier(),
+                        approvedModel.getPinnedVersion(),
+                        null,
+                        "LLM Provider Invocation Error (" + approvedModel.getProviderType() + "): " + ex.getMessage());
+            }
+        }
+
         String syntheticReply = "{\"findings\":[{\"type\":\"calculus_candidate\",\"size_mm\":4.8,\"confidence\":0.89}],"
                 + "\"impression_draft\":\"Editable LLM draft assist (" + approvedModel.getModelIdentifier()
                 + " " + approvedModel.getPinnedVersion() + "): 4.8 mm calculus candidate. Not verified.\"}";
-        return validateLlmReply(approvedModel.getSiteId(), approvedModel, syntheticReply, List.of());
+        return validateLlmReply(approvedModel.getSiteId(), approvedModel, syntheticReply, forbiddenRealIdentifiers);
     }
 
     @Override
@@ -169,31 +236,40 @@ public class LlmPromptGatewayService implements LlmConnectorSpi, VendorConnector
             VendorDeliveryJob job,
             List<Path> deidentifiedDicomFiles,
             String idempotencyKey) {
-        List<LlmApprovedModel> approvedModels = modelRepository.findBySiteIdAndActiveTrue(vendor.getSiteId());
+        List<LlmApprovedModel> approvedModels = modelRepository.findBySiteIdAndActiveTrue(vendor.getSiteId()).stream()
+                .filter(m -> m.isApprovedByRadiology() && m.isApprovedByLegal())
+                .toList();
         if (approvedModels.isEmpty()) {
-            return new VendorUploadReceipt(false, null, 0, "FR-38 Blocked: No active approved LLM model registered for site");
+            return new VendorUploadReceipt(false, null, 0,
+                    "FR-38 Blocked: No active Radiology & Legal approved LLM model registered for site");
         }
         LlmApprovedModel model = approvedModels.getFirst();
         List<LlmPromptTemplate> templates = templateRepository
                 .findBySiteIdOrderByTemplateCodeAscTemplateVersionDesc(vendor.getSiteId());
         LlmPromptTemplate template = templates.isEmpty() ? null : templates.getFirst();
 
+        int maxSlices = Math.min(
+                model.getMaxSlicesPerRequest() > 0 ? model.getMaxSlicesPerRequest() : 8,
+                template != null && template.getMaxSlices() > 0 ? template.getMaxSlices() : 16);
+
         SliceWindowConverter.WindowedSliceSet sliceSet = sliceWindowConverter.convertKeySlices(
                 deidentifiedDicomFiles,
                 template != null ? template.getWindowPreset() : "SOFT_TISSUE",
-                template != null ? template.getMaxSlices() : 16);
+                maxSlices);
 
         String jobId = "LLM-JOB-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         return new VendorUploadReceipt(
                 true,
                 jobId,
                 sliceSet.selectedSliceCount(),
-                "Phase 2 LLM Gateway accepted " + sliceSet.selectedSliceCount() + " windowed slices under pinned model "
+                "Phase 2 LLM Gateway (" + model.getProviderType() + ") accepted " + sliceSet.selectedSliceCount()
+                        + " windowed PNG slice(s) under pinned model "
                         + model.getModelIdentifier() + "@" + model.getPinnedVersion());
     }
 
     @Override
     public boolean testConnection(VendorConfig vendor) {
-        return !modelRepository.findBySiteIdAndActiveTrue(vendor.getSiteId()).isEmpty();
+        return modelRepository.findBySiteIdAndActiveTrue(vendor.getSiteId()).stream()
+                .anyMatch(m -> m.isApprovedByRadiology() && m.isApprovedByLegal());
     }
 }

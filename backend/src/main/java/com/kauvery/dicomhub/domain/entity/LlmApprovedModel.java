@@ -40,6 +40,21 @@ public class LlmApprovedModel {
     @Column(name = "active", nullable = false)
     private boolean active = false;
 
+    @Column(name = "provider_type", nullable = false)
+    private String providerType = "OPENAI_COMPATIBLE";
+
+    @Column(name = "api_endpoint_url")
+    private String apiEndpointUrl;
+
+    @Column(name = "api_key_enc")
+    private String apiKeyEnc;
+
+    @Column(name = "max_slices_per_request", nullable = false)
+    private int maxSlicesPerRequest = 8;
+
+    @Column(name = "temperature", nullable = false)
+    private double temperature = 0.1;
+
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -63,6 +78,16 @@ public class LlmApprovedModel {
     public void setApprovedByLegal(boolean approvedByLegal) { this.approvedByLegal = approvedByLegal; }
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
+    public String getProviderType() { return providerType; }
+    public void setProviderType(String providerType) { this.providerType = providerType; }
+    public String getApiEndpointUrl() { return apiEndpointUrl; }
+    public void setApiEndpointUrl(String apiEndpointUrl) { this.apiEndpointUrl = apiEndpointUrl; }
+    public String getApiKeyEnc() { return apiKeyEnc; }
+    public void setApiKeyEnc(String apiKeyEnc) { this.apiKeyEnc = apiKeyEnc; }
+    public int getMaxSlicesPerRequest() { return maxSlicesPerRequest; }
+    public void setMaxSlicesPerRequest(int maxSlicesPerRequest) { this.maxSlicesPerRequest = maxSlicesPerRequest; }
+    public double getTemperature() { return temperature; }
+    public void setTemperature(double temperature) { this.temperature = temperature; }
     public OffsetDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(OffsetDateTime createdAt) { this.createdAt = createdAt; }
 }

@@ -40,6 +40,9 @@ public class PacsDestination {
     @Column(name = "active", nullable = false)
     private boolean active = true;
 
+    @Column(name = "tls_enabled", nullable = false)
+    private boolean tlsEnabled = false;
+
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -63,6 +66,8 @@ public class PacsDestination {
     public void setDefaultForSite(boolean defaultForSite) { this.defaultForSite = defaultForSite; }
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
+    public boolean isTlsEnabled() { return tlsEnabled; }
+    public void setTlsEnabled(boolean tlsEnabled) { this.tlsEnabled = tlsEnabled; }
     public OffsetDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(OffsetDateTime createdAt) { this.createdAt = createdAt; }
 }

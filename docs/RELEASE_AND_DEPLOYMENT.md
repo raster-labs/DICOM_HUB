@@ -278,9 +278,48 @@ Replace `FILENAME.sql` with the backup file name:
 cat /opt/dicomhub/backups/FILENAME.sql | docker exec -i dicomhub-postgres psql -U dicomhub -d dicomhub
 ```
 
+### Backup Item 3: Automated AES-256 Encrypted Backup of PostgreSQL + Pseudonym Vault Key (`scripts/backup-postgres-and-vault.sh`)
+For DPDP Act 2023 disaster-recovery compliance, use the automated encrypted backup script which dumps PostgreSQL (`pg_dump`), packages the vault metadata, generates a SHA-256 checksum manifest, and encrypts the archive using OpenSSL AES-256-CBC (PBKDF2):
+
+```bash
+cd /opt/dicomhub
+BACKUP_PASSPHRASE="<strong-offsite-passphrase>" \
+  ./scripts/backup-postgres-and-vault.sh /opt/dicomhub/backups
+```
+
+To restore an encrypted archive:
+```bash
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+  -in /opt/dicomhub/backups/dicomhub-backup-<TIMESTAMP>.tar.gz.enc \
+  -out /tmp/dicomhub-restore.tar.gz -pass env:BACKUP_PASSPHRASE
+```
+
 ---
 
-## 7. Troubleshooting Guide (Common Problems & Instant Fixes)
+## 7. Security, OCR & Enterprise Feature Configuration (Waves 1–3)
+
+### 7.1 Required Production Environment Variables (`/opt/dicomhub/.env`)
+| Variable | Purpose | Recommended Setting |
+| :--- | :--- | :--- |
+| **`HUB_JWT_SECRET`** | HMAC-SHA256 signing key for Spring Security JWT sessions | 32+ random bytes (base64 or hex), rotated per hospital site |
+| **`HUB_PSEUDONYM_AES_KEY_B64`** | Master AES-256-GCM key for the on-premise Pseudonym Vault & vendor secrets | 32 random bytes base64-encoded (`openssl rand -base64 32`) |
+| **`HUB_REPORT_ALLOW_EXTERNAL_LAN_DISPATCH`** | Controls outbound DICOM SR / HL7 MLLP / FHIR dispatch to LAN PACS/RIS | `true` in hospital production; `false` in isolated test sandboxes |
+
+### 7.2 Pixel-Level Burned-In PHI OCR Engine (Tesseract)
+- **Production Docker Deployments:** `tesseract-ocr` and `tesseract-ocr-eng` are pre-installed inside `backend/Dockerfile`. No extra host installation is required.
+- **Local Developer macOS Workstations:** To enable live pixel-level OCR scanning (`ocrPixelScanEnabled = true` on a De-ID Profile) outside Docker, install Tesseract via Homebrew:
+  ```bash
+  brew install tesseract
+  ```
+  > **Fail-Closed Safety Guarantee:** If a De-ID Profile has `ocrPixelScanEnabled = true` and the `tesseract` binary is unavailable on the host, DICOM Hub automatically fails closed and routes the study to `DEIDENTIFICATION_FAILED` / `MANUAL_REVIEW` so unverified pixels never leave the hospital network.
+
+### 7.3 DICOM TLS 1.2/1.3 & Storage Commitment
+- Configure `tls_enabled`, `tls_keystore_path`, `tls_keystore_password_enc`, `tls_truststore_path`, and `tls_mutual_auth` in `DicomNodeSettings` (local SCP) and `VendorConfig` (outbound SCU) to encrypt DIMSE traffic over TLS 1.2/1.3 (`TLS_AES_256_GCM_SHA384` / ECDHE ciphers).
+- DICOM Storage Commitment Push Model (`1.2.840.10008.1.20.1`) is handled automatically by the SCP; commitment receipts are recorded in the **Audit Trail & Alerts → Storage Commitment Ledger**.
+
+---
+
+## 8. Troubleshooting Guide (Common Problems & Instant Fixes)
 
 | Problem / Symptom | Likely Cause | Exact Fix to Copy-Paste |
 | :--- | :--- | :--- |

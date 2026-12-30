@@ -1,4 +1,8 @@
 spring:
+  servlet:
+    multipart:
+      max-file-size: 256MB
+      max-request-size: 512MB
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:h2:file:/Users/pushparaj/projects/DICOMHub/data/dicomhub_lan;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_ON_EXIT=FALSE}
     driver-class-name: org.h2.Driver

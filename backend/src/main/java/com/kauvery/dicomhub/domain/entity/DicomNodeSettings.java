@@ -58,6 +58,24 @@ public class DicomNodeSettings {
     @Column(name = "tls_enabled", nullable = false)
     private boolean tlsEnabled = false;
 
+    @Column(name = "tls_keystore_path", length = 512)
+    private String tlsKeystorePath;
+
+    @Column(name = "tls_keystore_password_enc", length = 512)
+    private String tlsKeystorePasswordEnc;
+
+    @Column(name = "tls_truststore_path", length = 512)
+    private String tlsTruststorePath;
+
+    @Column(name = "tls_truststore_password_enc", length = 512)
+    private String tlsTruststorePasswordEnc;
+
+    @Column(name = "tls_cipher_suites", nullable = false, length = 512)
+    private String tlsCipherSuites = "TLS_AES_256_GCM_SHA384,TLS_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384";
+
+    @Column(name = "tls_require_client_auth", nullable = false)
+    private boolean tlsRequireClientAuth = true;
+
     @Column(name = "transfer_syntax_policy", nullable = false)
     private String transferSyntaxPolicy = "ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEGLossless";
 
@@ -99,6 +117,18 @@ public class DicomNodeSettings {
     public void setRequireStorageCommitment(boolean requireStorageCommitment) { this.requireStorageCommitment = requireStorageCommitment; }
     public boolean isTlsEnabled() { return tlsEnabled; }
     public void setTlsEnabled(boolean tlsEnabled) { this.tlsEnabled = tlsEnabled; }
+    public String getTlsKeystorePath() { return tlsKeystorePath; }
+    public void setTlsKeystorePath(String tlsKeystorePath) { this.tlsKeystorePath = tlsKeystorePath; }
+    public String getTlsKeystorePasswordEnc() { return tlsKeystorePasswordEnc; }
+    public void setTlsKeystorePasswordEnc(String tlsKeystorePasswordEnc) { this.tlsKeystorePasswordEnc = tlsKeystorePasswordEnc; }
+    public String getTlsTruststorePath() { return tlsTruststorePath; }
+    public void setTlsTruststorePath(String tlsTruststorePath) { this.tlsTruststorePath = tlsTruststorePath; }
+    public String getTlsTruststorePasswordEnc() { return tlsTruststorePasswordEnc; }
+    public void setTlsTruststorePasswordEnc(String tlsTruststorePasswordEnc) { this.tlsTruststorePasswordEnc = tlsTruststorePasswordEnc; }
+    public String getTlsCipherSuites() { return tlsCipherSuites; }
+    public void setTlsCipherSuites(String tlsCipherSuites) { this.tlsCipherSuites = tlsCipherSuites; }
+    public boolean isTlsRequireClientAuth() { return tlsRequireClientAuth; }
+    public void setTlsRequireClientAuth(boolean tlsRequireClientAuth) { this.tlsRequireClientAuth = tlsRequireClientAuth; }
     public String getTransferSyntaxPolicy() { return transferSyntaxPolicy; }
     public void setTransferSyntaxPolicy(String transferSyntaxPolicy) { this.transferSyntaxPolicy = transferSyntaxPolicy; }
     public String getUpdatedBy() { return updatedBy; }

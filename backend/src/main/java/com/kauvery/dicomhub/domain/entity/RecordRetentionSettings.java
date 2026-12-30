@@ -49,6 +49,15 @@ public class RecordRetentionSettings {
     @Column(name = "total_removed_logs_count", nullable = false)
     private long totalRemovedLogsCount = 0L;
 
+    @Column(name = "disk_warn_percent", nullable = false)
+    private int diskWarnPercent = 80;
+
+    @Column(name = "disk_critical_percent", nullable = false)
+    private int diskCriticalPercent = 90;
+
+    @Column(name = "auto_emergency_working_copy_purge", nullable = false)
+    private boolean autoEmergencyWorkingCopyPurge = true;
+
     @Column(name = "updated_by")
     private String updatedBy = "super.admin";
 
@@ -81,6 +90,12 @@ public class RecordRetentionSettings {
     public void setTotalRemovedStudiesCount(long totalRemovedStudiesCount) { this.totalRemovedStudiesCount = totalRemovedStudiesCount; }
     public long getTotalRemovedLogsCount() { return totalRemovedLogsCount; }
     public void setTotalRemovedLogsCount(long totalRemovedLogsCount) { this.totalRemovedLogsCount = totalRemovedLogsCount; }
+    public int getDiskWarnPercent() { return diskWarnPercent; }
+    public void setDiskWarnPercent(int diskWarnPercent) { this.diskWarnPercent = diskWarnPercent; }
+    public int getDiskCriticalPercent() { return diskCriticalPercent; }
+    public void setDiskCriticalPercent(int diskCriticalPercent) { this.diskCriticalPercent = diskCriticalPercent; }
+    public boolean isAutoEmergencyWorkingCopyPurge() { return autoEmergencyWorkingCopyPurge; }
+    public void setAutoEmergencyWorkingCopyPurge(boolean autoEmergencyWorkingCopyPurge) { this.autoEmergencyWorkingCopyPurge = autoEmergencyWorkingCopyPurge; }
     public String getUpdatedBy() { return updatedBy; }
     public void setUpdatedBy(String updatedBy) { this.updatedBy = updatedBy; }
     public OffsetDateTime getUpdatedAt() { return updatedAt; }

@@ -31,7 +31,7 @@ import org.springframework.web.multipart.MultipartHttpServletRequest;
  *   - PDF file part (pdfFile, Content-Type: application/pdf, max 15 MB)
  */
 @RestController
-@CrossOrigin(origins = "*")
+@CrossOrigin(originPatterns = "*", allowCredentials = "true")
 public class TeleradUploadReportServletController {
 
     private final HubProperties hubProperties;
