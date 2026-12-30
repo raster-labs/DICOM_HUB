@@ -559,17 +559,11 @@ export class AppComponent implements OnInit, OnDestroy {
     });
   }
 
-  fillDefaultAdminLogin(): void {
-    this.loginForm.username = 'admin';
-    this.loginForm.password = 'admin';
-    this.loginError.set('');
-  }
-
   submitLogin(): void {
     const username = (this.loginForm.username || '').trim();
     const password = this.loginForm.password || '';
     if (!username || !password) {
-      this.loginError.set('Username and password are required. Default credentials: admin / admin');
+      this.loginError.set('Username and password are required.');
       return;
     }
     this.loginLoading.set(true);
@@ -613,7 +607,7 @@ export class AppComponent implements OnInit, OnDestroy {
           const msg =
             err?.error?.message ||
             err?.error?.detail ||
-            'Invalid username or password. Use admin / admin to sign in.';
+            'Invalid username or password. Please try again.';
           this.loginError.set(msg);
         }
       });
